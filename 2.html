@@ -1,0 +1,2835 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Rubik's Cube — 3D &amp; Permutation Circles</title>
+    <!--
+      This single‑file implementation bundles all of the code required to play
+      the CSS‑3D Rubik’s Cube offline.  The original library by Ondřej Žára
+      (oz.js, css3.oz.js, quaternion.js, and rubik.js) has been inlined
+      below.  Additional logic provides a size selector, start/pause timer,
+      scramble button and reset button.  The timer does not start
+      automatically when the cube is created—you control when timing begins.
+
+      The page is split in two halves:
+        * Left  – the 3D cube (drag the background to turn the whole cube,
+                  drag across stickers to turn a layer).
+        * Right – the same cube drawn as permutations on circles.  Every
+                  layer of the cube (L M R / U E D / F S B on a 3×3) is one
+                  circle.  Each sticker sits where the two circles of the
+                  layers it belongs to cross, so turning a layer simply slides
+                  its stickers around that circle (and spins the face that
+                  sits at the circle's centre).  Drag along a circle, or click
+                  it, to turn that layer.  Both halves always show the same
+                  cube, so you can solve it from either side.
+      Each half has its own zoom slider; the control bar sits at the top.
+
+      Usage:
+      1. Open this file in any modern browser.  No network connection is
+         required because all assets are embedded.
+      2. Choose a cube size (2 and up), Easy (colours) or Hard (numbers) and
+         click “Start Game”.
+      3. Use the “Start” button next to the timer to begin timing your solve.
+         Click it again to pause.  The timer keeps counting until paused.
+      4. “Scramble” mixes the cube, “Solve” plays the recorded moves
+         backwards, “Undo”/“Redo” (Ctrl+Z / Ctrl+Y) step through your moves
+         and “New game” returns to the start screen.
+    -->
+    <style>
+      :root {
+        --bar-h: 56px;
+        --head-h: 42px;
+        --accent: #a99bff;
+        --line: rgba(255, 255, 255, 0.12);
+      }
+      html,
+      body {
+        /* Provide the full viewport height so that the cube can position
+           itself vertically. */
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: #05070d;
+        color: #f0f0f0;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      /* Style for central size selection modal */
+      #size-container {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        display: flex;
+        /* Stack controls vertically so that labels and inputs form rows */
+        flex-direction: column;
+        gap: 12px;
+        align-items: flex-start;
+        /* Soften the modal with a semi‑transparent light backdrop and blurred glass effect */
+        background: rgba(255, 255, 255, 0.15);
+        backdrop-filter: blur(8px);
+        padding: 20px 24px;
+        border-radius: 12px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        z-index: 1500;
+      }
+      /* Each row inside the size modal uses flex to align its label and input neatly */
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      /* Style radio button labels so they are spaced apart */
+      #difficulty-options label {
+        margin-right: 8px;
+      }
+      #size-container input {
+        width: 4em;
+        padding: 4px;
+        font-size: 1em;
+        color: #111;
+      }
+      button {
+        padding: 6px 12px;
+        font-size: 1em;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      button:hover {
+        opacity: 0.85;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+
+      /* ---------- Top bar ---------- */
+      #top-bar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: var(--bar-h);
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 0 16px;
+        background: rgba(12, 16, 32, 0.92);
+        border-bottom: 1px solid var(--line);
+        z-index: 1000;
+        white-space: nowrap;
+      }
+      #brand {
+        font-weight: 600;
+        font-size: 1.05em;
+        letter-spacing: 0.01em;
+      }
+      #brand .accent {
+        color: var(--accent);
+      }
+      #game-info {
+        font-size: 0.85em;
+        opacity: 0.65;
+      }
+      #controls {
+        /* Hidden until a game starts; shown as flex via JS */
+        display: none;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+      }
+      #top-bar button {
+        background: rgba(255, 255, 255, 0.1);
+        color: #fff;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 6px;
+        padding: 6px 12px;
+        font-size: 0.92em;
+      }
+      #top-bar button:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.2);
+        opacity: 1;
+      }
+      #timer-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding-right: 12px;
+        margin-right: 4px;
+        border-right: 1px solid var(--line);
+      }
+      #timer {
+        font-size: 1.2em;
+        min-width: 5.2em;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      #top-bar #new-game-btn {
+        margin-left: 8px;
+        background: transparent;
+      }
+
+      /* ---------- Two halves ---------- */
+      #main {
+        position: fixed;
+        top: var(--bar-h);
+        left: 0;
+        right: 0;
+        bottom: 0;
+        display: flex;
+      }
+      .panel {
+        position: relative;
+        flex: 1 1 50%;
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden;
+      }
+      #cube-panel {
+        /* Colourful gradient background, as in the original page */
+        background: linear-gradient(135deg, #2948ff, #396afc);
+      }
+      #circle-panel {
+        background: #05070d;
+        border-left: 1px solid var(--line);
+      }
+      .panel-head {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: var(--head-h);
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 14px;
+        background: rgba(0, 0, 0, 0.28);
+        border-bottom: 1px solid var(--line);
+        z-index: 20;
+        font-size: 0.85em;
+        white-space: nowrap;
+      }
+      .panel-title {
+        font-weight: 600;
+        font-size: 0.82em;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        opacity: 0.85;
+      }
+      .zoom {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .zoom input[type="range"] {
+        width: 150px;
+        margin: 0;
+      }
+      .zoom-val {
+        min-width: 3.3em;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        opacity: 0.75;
+      }
+      .panel-head button {
+        background: rgba(255, 255, 255, 0.1);
+        color: #fff;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 5px;
+        padding: 2px 9px;
+        font-size: 0.95em;
+      }
+
+      /* Place the cube in the center of its half and allow zoom scaling */
+      #cube-container {
+        position: absolute;
+        top: calc(50% + var(--head-h) / 2);
+        left: 50%;
+        transform: translate(-50%, -50%) scale(var(--scale, 1));
+        transform-origin: center;
+      }
+      /* Help lines shown after the first scramble (created by rubik.js) */
+      #cube-help {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 10px;
+        text-align: center;
+        font-size: 0.85em;
+        pointer-events: none;
+      }
+      #cube-help p {
+        margin: 4px 0;
+        opacity: 0.85;
+      }
+      /* Apply borders and rounded corners to cube faces */
+      .face {
+        border: 2px solid black;
+        border-radius: 10px;
+      }
+
+      /* When hard mode is enabled, force all cube faces to remain white so
+         numbered stickers are always visible.  This overrides the per-face
+         colouring of the original Rubik implementation. */
+      body.hard-mode .face {
+        background-color: #ffffff !important;
+      }
+
+      /* In hard mode force number labels to appear black on white faces.  Without
+         this rule some inherited colour rules from the Rubik library could
+         cause numbers to become invisible after scrambling. */
+      body.hard-mode .face span {
+        color: #000 !important;
+        /* Disable pointer events on numeric labels so they do not interfere
+           with drag interactions on the cube */
+        pointer-events: none;
+      }
+
+      /* ---------- Permutation circles ---------- */
+      #circle-svg {
+        position: absolute;
+        top: var(--head-h);
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        height: calc(100% - var(--head-h));
+        display: block;
+        touch-action: none;
+        cursor: grab;
+        user-select: none;
+      }
+      #circle-svg.on-ring {
+        cursor: pointer;
+      }
+      #circle-svg.panning {
+        cursor: grabbing;
+      }
+      #circle-svg .ring {
+        fill: none;
+        stroke: #4b5060;
+        stroke-width: 1.4;
+        vector-effect: non-scaling-stroke;
+      }
+      #circle-svg .ring.hover {
+        stroke: #d9dcff;
+        stroke-width: 2.4;
+      }
+      #circle-svg .ring.active {
+        stroke: #ffffff;
+        stroke-width: 3.6;
+      }
+      #circle-svg .ring-label {
+        fill: #8a8fa3;
+        font-size: 15px;
+        font-weight: 600;
+        text-anchor: middle;
+        dominant-baseline: central;
+        pointer-events: none;
+      }
+      #circle-svg .ring-label.hidden {
+        display: none;
+      }
+      #circle-svg .ring-label.hover,
+      #circle-svg .ring-label.active {
+        display: inline;
+        fill: #ffffff;
+      }
+      #circle-svg .dot circle {
+        stroke: rgba(255, 255, 255, 0.35);
+        stroke-width: 1;
+        vector-effect: non-scaling-stroke;
+      }
+      #circle-svg .dot text {
+        fill: #000;
+        font-weight: 700;
+        text-anchor: middle;
+        dominant-baseline: central;
+      }
+      #circle-svg .dot {
+        pointer-events: none;
+      }
+      #circle-svg.puzzle-hidden #circle-dots {
+        visibility: hidden;
+      }
+      #last-move {
+        position: absolute;
+        top: calc(var(--head-h) + 10px);
+        right: 18px;
+        text-align: center;
+        pointer-events: none;
+      }
+      #last-move .big {
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: 2.6em;
+        line-height: 1;
+        color: var(--accent);
+      }
+      #last-move .count {
+        font-size: 0.8em;
+        opacity: 0.6;
+        margin-top: 4px;
+      }
+      #circle-foot {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 10px;
+        text-align: center;
+        pointer-events: none;
+      }
+      #move-strip {
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: 1.15em;
+        letter-spacing: 0.04em;
+        min-height: 1.4em;
+        padding: 0 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #move-strip .last {
+        color: var(--accent);
+      }
+      #circle-hint {
+        font-size: 0.78em;
+        opacity: 0.5;
+        margin-top: 4px;
+      }
+      #circle-status {
+        position: absolute;
+        top: calc(var(--head-h) + 12px);
+        left: 16px;
+        font-size: 0.85em;
+        opacity: 0.6;
+        pointer-events: none;
+      }
+      .panel-empty {
+        position: absolute;
+        top: 50%;
+        left: 0;
+        right: 0;
+        text-align: center;
+        opacity: 0.45;
+        font-size: 0.95em;
+        pointer-events: none;
+      }
+
+      /* Portrait / narrow screens: stack the halves vertically */
+      @media (max-aspect-ratio: 1/1) {
+        #main {
+          flex-direction: column;
+        }
+        #circle-panel {
+          border-left: none;
+          border-top: 1px solid var(--line);
+        }
+        .zoom input[type="range"] {
+          width: 110px;
+        }
+      }
+
+      /* Overlay shown when the cube is solved by the user */
+      #congrats-overlay {
+        /* Hidden by default; made visible via JS when the user solves the puzzle */
+        display: none;
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        /* Use a fully opaque white background to clearly indicate completion */
+        background: #ffffff;
+        z-index: 2000;
+        /* Flex layout will be applied via JS when visible */
+        justify-content: center;
+        align-items: center;
+        flex-direction: column;
+        text-align: center;
+        color: #000;
+      }
+
+      /* Container for solved message */
+      #congrats-content {
+        position: absolute;
+        top: 40%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+      }
+
+      #congrats-content h1 {
+        margin: 0 0 20px 0;
+        font-size: 2em;
+        color: #000;
+      }
+
+      #play-again-btn {
+        position: absolute;
+        bottom: 10%;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 10px 20px;
+        font-size: 1.1em;
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        background-color: #396afc;
+        color: #fff;
+      }
+      #play-again-btn:hover {
+        opacity: 0.9;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Top bar with the game controls -->
+    <header id="top-bar">
+      <div id="brand">Rubik’s Cube <span class="accent">as Permutations</span></div>
+      <div id="game-info"></div>
+      <div id="controls">
+        <div id="timer-bar">
+          <span id="timer">00:00:00</span>
+          <button id="timer-toggle">Start</button>
+        </div>
+        <button id="scramble-btn">Scramble</button>
+        <button id="solve-btn">Solve</button>
+        <button id="undo-btn" title="Ctrl+Z">Undo</button>
+        <button id="redo-btn" title="Ctrl+Y">Redo</button>
+        <button id="new-game-btn">New game</button>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- Left half: the 3D cube -->
+      <section id="cube-panel" class="panel">
+        <div class="panel-head">
+          <span class="panel-title">3D cube</span>
+          <div class="zoom">
+            <label for="zoom-slider">Zoom</label>
+            <input type="range" id="zoom-slider" min="10" max="300" value="100" />
+            <span class="zoom-val" id="zoom-val">100%</span>
+          </div>
+        </div>
+        <!-- The Rubik cube will append itself into this container -->
+        <div id="cube-container"></div>
+        <div id="cube-help"></div>
+      </section>
+
+      <!-- Right half: the same cube as permutations on circles -->
+      <section id="circle-panel" class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Permutation circles</span>
+          <div class="zoom">
+            <label for="circle-zoom-slider">Zoom</label>
+            <input type="range" id="circle-zoom-slider" min="50" max="400" value="100" />
+            <span class="zoom-val" id="circle-zoom-val">100%</span>
+            <button id="circle-fit-btn" title="Reset zoom and position">Fit</button>
+          </div>
+        </div>
+        <svg id="circle-svg" xmlns="http://www.w3.org/2000/svg">
+          <g id="circle-viewport">
+            <g id="circle-rings"></g>
+            <g id="circle-labels"></g>
+            <g id="circle-dots"></g>
+          </g>
+        </svg>
+        <div id="circle-status"></div>
+        <div id="last-move"></div>
+        <div id="circle-foot">
+          <div id="move-strip"></div>
+          <div id="circle-hint">Drag along a circle to turn that layer · Click = clockwise · Shift+Click or right‑click = counter‑clockwise · Drag empty space to pan</div>
+        </div>
+        <div class="panel-empty" id="circle-empty">Start a game to see the cube as permutations.</div>
+      </section>
+    </main>
+
+    <!-- Size selection container shown before starting the game -->
+    <div id="size-container">
+      <!-- Row for cube size input -->
+      <div class="row">
+        <label for="size-input">Cube&nbsp;Size:</label>
+        <input id="size-input" type="number" min="2" value="3" />
+      </div>
+      <!-- Row for selecting difficulty: easy (colors) or hard (numbers) -->
+      <div id="difficulty-options" class="row">
+        <label><input type="radio" name="difficulty" id="difficulty-easy" value="easy" checked /> Easy</label>
+        <label><input type="radio" name="difficulty" id="difficulty-hard" value="hard" /> Hard</label>
+      </div>
+      <!-- Row for optional hidden scramble -->
+      <div id="hide-scramble-option" class="row">
+        <label><input type="checkbox" id="hide-scramble-checkbox" checked /> Hide scramble</label>
+      </div>
+      <button id="start-game-btn">Start&nbsp;Game</button>
+    </div>
+
+    <!-- Congratulations overlay shown when the user solves the cube manually -->
+    <div id="congrats-overlay">
+      <div id="congrats-content">
+        <h1 id="congrats-message"></h1>
+        <button id="play-again-btn">Play Again</button>
+      </div>
+    </div>
+    <!-- Inlined Oz library -->
+    <script>
+/* oz.js content start */
+/* (c) 2007 - now() Ondrej Zara, 1.7 */
+var OZ = {
+	$:function(x) { return typeof(x) == "string" ? document.getElementById(x) : x; },
+	select: function(x) { return document.querySelectorAll(x); },
+	opera:!!window.opera,
+	ie:!!document.attachEvent && !window.opera,
+	gecko:!!document.getAnonymousElementByAttribute,
+	webkit:!!navigator.userAgent.match(/webkit/i),
+	khtml:!!navigator.userAgent.match(/khtml/i) || !!navigator.userAgent.match(/konqueror/i),
+	Event:{
+		_id:0,
+		_byName:{},
+		_byID:{},
+		add:function(elm,event,cb) {
+			var id = OZ.Event._id++;
+			var element = OZ.$(elm);
+			var fnc = (element && element.attachEvent ? function() { return cb.apply(element,arguments); } : cb);
+			var rec = [element,event,fnc];
+			var parts = event.split(" ");
+			while (parts.length) {
+				var e = parts.pop();
+				if (element) {
+					if (element.addEventListener) {
+						element.addEventListener(e,fnc,false);
+					} else if (element.attachEvent) {
+						element.attachEvent("on"+e,fnc);
+					}
+				}
+				if (!(e in OZ.Event._byName)) { OZ.Event._byName[e] = {}; }
+				OZ.Event._byName[e][id] = rec;
+			}
+			OZ.Event._byID[id] = rec;
+			return id;
+		},
+		remove:function(id) {
+			var rec = OZ.Event._byID[id];
+			if (!rec) { return; }
+			var elm = rec[0];
+			var parts = rec[1].split(" ");
+			while (parts.length) {
+				var e = parts.pop();
+				if (elm) {
+					if (elm.removeEventListener) {
+						elm.removeEventListener(e,rec[2],false);
+					} else if (elm.detachEvent) {
+						elm.detachEvent("on"+e,rec[2]);
+					}
+				}
+				delete OZ.Event._byName[e][id];
+			}
+			delete OZ.Event._byID[id];
+		},
+		stop:function(e) { e.stopPropagation ? e.stopPropagation() : e.cancelBubble = true; },
+		prevent:function(e) { e.preventDefault ? e.preventDefault() : e.returnValue = false; },
+		target:function(e) { return e.target || e.srcElement; }
+	},
+	Class:function() { 
+		var c = function() {
+			var init = arguments.callee.prototype.init;
+			if (init) { init.apply(this,arguments); }
+		};
+		c.implement = function(parent) {
+			for (var p in parent.prototype) { this.prototype[p] = parent.prototype[p]; }
+			return this;
+		};
+		c.extend = function(parent) {
+			var tmp = function(){};
+			tmp.prototype = parent.prototype;
+			this.prototype = new tmp();
+			this.prototype.constructor = this;
+			return this;
+		};
+		c.prototype.bind = function(fnc) { return fnc.bind(this); };
+		c.prototype.dispatch = function(type, data) {
+			var obj = {
+				type:type,
+				target:this,
+				timeStamp:(new Date()).getTime(),
+				data:data
+			}
+			var tocall = [];
+			var list = OZ.Event._byName[type];
+			for (var id in list) {
+				var item = list[id];
+				if (!item[0] || item[0] == this) { tocall.push(item[2]); }
+			}
+			var len = tocall.length;
+			for (var i=0;i<len;i++) { tocall[i](obj); }
+		}
+		return c;
+	},
+	DOM:{
+		elm:function(name, opts) {
+			var elm = document.createElement(name);
+			for (var p in opts) {
+				var val = opts[p];
+				if (p == "class") { p = "className"; }
+				if (p in elm) { elm[p] = val; }
+			}
+			OZ.Style.set(elm, opts);
+			return elm;
+		},
+		text:function(str) { return document.createTextNode(str); },
+		clear:function(node) { while (node.firstChild) {node.removeChild(node.firstChild);} },
+		pos:function(elm) { /* relative to _viewport_ */
+			var cur = OZ.$(elm);
+			var html = cur.ownerDocument.documentElement;
+			var parent = cur.parentNode;
+			var x = y = 0;
+			if (cur == html) { return [x,y]; }
+			while (1) {
+				if (OZ.Style.get(cur,"position") == "fixed") {
+					x += cur.offsetLeft;
+					y += cur.offsetTop;
+					return [x,y];
+				}
+				
+				if (OZ.opera && (parent == html || OZ.Style.get(cur,"display") != "block")) { } else {
+					x -= parent.scrollLeft;
+					y -= parent.scrollTop;
+				}
+				if (parent == cur.offsetParent || cur.parentNode == html) {
+					x += cur.offsetLeft;
+					y += cur.offsetTop;
+					cur = parent;
+				}
+				
+				if (parent == html) { return [x,y]; }
+				parent = parent.parentNode;
+			}
+		},
+		scroll:function() { 
+			var x = document.documentElement.scrollLeft || document.body.scrollLeft || 0;
+			var y = document.documentElement.scrollTop || document.body.scrollTop || 0;
+			return [x,y];
+		},
+		win:function(avail) {
+			return (avail ? [window.innerWidth,window.innerHeight] : [document.documentElement.clientWidth,document.documentElement.clientHeight]);
+		},
+		hasClass:function(node, className) {
+			var cn = OZ.$(node).className;
+			var arr = (cn ? cn.split(" ") : []);
+			return (arr.indexOf(className) != -1);
+		},
+		addClass:function(node,className) {
+			if (OZ.DOM.hasClass(node, className)) { return; }
+			var cn = OZ.$(node).className;
+			var arr = (cn ? cn.split(" ") : []);
+			arr.push(className);
+			OZ.$(node).className = arr.join(" ");
+		},
+		removeClass:function(node, className) {
+			if (!OZ.DOM.hasClass(node, className)) { return; }
+			var cn = OZ.$(node).className;
+			var arr = (cn ? cn.split(" ") : []);
+			var arr = arr.filter(function($){ return $ != className; });
+			OZ.$(node).className = arr.join(" ");
+		},
+		append:function() {
+			if (arguments.length == 1) {
+				var arr = arguments[0];
+				var root = OZ.$(arr[0]);
+				for (var i=1;i<arr.length;i++) { root.appendChild(OZ.$(arr[i])); }
+			} else for (var i=0;i<arguments.length;i++) { OZ.DOM.append(arguments[i]); }
+		}
+	},
+	Style:{
+		get:function(elm, prop) {
+			if (document.defaultView && document.defaultView.getComputedStyle) {
+				try {
+					var cs = elm.ownerDocument.defaultView.getComputedStyle(elm,"");
+				} catch(e) {
+					return false;
+				}
+				if (!cs) { return false; }
+				return cs[prop];
+			} else {
+				return elm.currentStyle[prop];
+			}
+		},
+		set:function(elm, obj) {
+			for (var p in obj) { 
+				var val = obj[p];
+				if (p == "opacity" && OZ.ie) {
+					p = "filter";
+					val = "alpha(opacity="+Math.round(100*val)+")";
+					elm.style.zoom = 1;
+				} else if (p == "float") {
+					p = (OZ.ie ? "styleFloat" : "cssFloat");
+				}
+				if (p in elm.style) { elm.style[p] = val; }
+			}
+		}
+	},
+	Request:function(url, callback, options) {
+		var o = {data:false, method:"get", headers:{}, xml:false}
+		for (var p in options) { o[p] = options[p]; }
+		o.method = o.method.toUpperCase();
+		
+		var xhr = false;
+		if (window.XMLHttpRequest) { xhr = new XMLHttpRequest(); }
+		else if (window.ActiveXObject) { xhr = new ActiveXObject("Microsoft.XMLHTTP"); }
+		else { return false; }
+		xhr.open(o.method, url, true);
+		xhr.onreadystatechange = function() {
+			if (xhr.readyState != 4) { return; }
+			if (!callback) { return; }
+			var data = (o.xml ? xhr.responseXML : xhr.responseText);
+			var headers = {};
+			var h = xhr.getAllResponseHeaders();
+			if (h) {
+				h = h.split(/[\r\n]/);
+				for (var i=0;i<h.length;i++) if (h[i]) {
+					var v = h[i].match(/^([^:]+): *(.*)$/);
+					headers[v[1]] = v[2];
+				}
+			}
+			callback(data,xhr.status,headers);
+		};
+		if (o.method == "POST") { xhr.setRequestHeader("Content-Type","application/x-www-form-urlencoded"); }
+		for (var p in o.headers) { xhr.setRequestHeader(p,o.headers[p]); }
+		xhr.send(o.data || null);
+		return xhr;
+	}
+}
+
+if (!Function.prototype.bind) {
+	Function.prototype.bind = function(thisObj) { 
+		var fn = this;
+		var args = Array.prototype.slice.call(arguments, 1); 
+		return function() { 
+			return fn.apply(thisObj, args.concat(Array.prototype.slice.call(arguments))); 
+		}
+	}
+};
+
+if (!Array.prototype.indexOf) { 
+	Array.prototype.indexOf = function(item, from) {
+	    var len = this.length;
+	    var i = from || 0;
+	    if (i < 0) { i += len; }
+	    for (;i<len;i++) {
+			if (i in this && this[i] === item) { return i; }
+	    }
+	    return -1;
+	}
+}
+if (!Array.indexOf) {
+	Array.indexOf = function(obj, item, from) { return Array.prototype.indexOf.call(obj, item, from); }
+}
+
+if (!Array.prototype.lastIndexOf) { 
+	Array.prototype.lastIndexOf = function(item, from) {
+	    var len = this.length;
+		var i = from || len-1;
+		if (i < 0) { i += len; }
+	    for (;i>-1;i--) {
+			if (i in this && this[i] === item) { return i; }
+	    }
+	    return -1;
+	}
+}
+if (!Array.lastIndexOf) { 
+	Array.lastIndexOf = function(obj, item, from) { return Array.prototype.lastIndexOf.call(obj, item, from); }
+}
+
+if (!Array.prototype.forEach) { 
+	Array.prototype.forEach = function(cb, _this) {
+	    var len = this.length;
+	    for (var i=0;i<len;i++) { 
+			if (i in this) { cb.call(_this, this[i], i, this); }
+		}
+	}
+}
+if (!Array.forEach) { 
+	Array.forEach = function(obj, cb, _this) { Array.prototype.forEach.call(obj, cb, _this); }
+}
+
+if (!Array.prototype.every) { 
+	Array.prototype.every = function(cb, _this) {
+	    var len = this.length;
+	    for (var i=0;i<len;i++) {
+			if (i in this && !cb.call(_this, this[i], i, this)) { return false; }
+	    }
+	    return true;
+	}
+}
+if (!Array.every) { 
+	Array.every = function(obj, cb, _this) { return Array.prototype.every.call(obj, cb, _this); }
+}
+
+if (!Array.prototype.some) { 
+	Array.prototype.some = function(cb, _this) {
+		var len = this.length;
+		for (var i=0;i<len;i++) {
+			if (i in this && cb.call(_this, this[i], i, this)) { return true; }
+		}
+		return false;
+	}
+}
+if (!Array.some) { 
+	Array.some = function(obj, cb, _this) { return Array.prototype.some.call(obj, cb, _this); }
+}
+
+if (!Array.prototype.map) { 
+	Array.prototype.map = function(cb, _this) {
+		var len = this.length;
+		var res = new Array(len);
+		for (var i=0;i<len;i++) {
+			if (i in this) { res[i] = cb.call(_this, this[i], i, this); }
+		}
+		return res;
+	}
+}
+if (!Array.map) { 
+	Array.map = function(obj, cb, _this) { return Array.prototype.map.call(obj, cb, _this); }
+}
+
+if (!Array.prototype.filter) { 
+	Array.prototype.filter = function(cb, _this) {
+		var len = this.length;
+	    var res = [];
+			for (var i=0;i<len;i++) {
+				if (i in this) {
+					var val = this[i];
+					if (cb.call(_this, val, i, this)) { res.push(val); }
+				}
+			}
+	    return res;
+	}
+}
+if (!Array.filter) { 
+	Array.filter = function(obj, cb, _this) { return Array.prototype.filter.call(obj, cb, _this); }
+}
+/* oz.js content end */
+    </script>
+    <script>
+/* css3.oz.js content start */
+OZ.CSS3 = { 
+	getProperty: function(property) {
+		var prefix = this.getPrefix(this._normalize(property));
+		if (prefix === null) { return null; }
+		return (prefix ? "-" + prefix.toLowerCase() + "-" : "") + property;
+	},
+	set: function(node, prop, value) {
+		prop = this._normalize(prop);
+		var prefix = this.getPrefix(prop);
+		if (prefix === null) { return false; }
+		var p = (prefix ? prefix + prop.charAt(0).toUpperCase() + prop.substring(1) : prop);
+		node.style[p] = value;
+		return true;
+	},
+	getPrefix: function(property) {
+		var prefixes = ["", "ms", "Webkit", "O", "Moz"];
+		for (var i=0;i<prefixes.length;i++) {
+			var p = prefixes[i];
+			var prop = (p ? p + property.charAt(0).toUpperCase() + property.substring(1) : property);
+			if (prop in this._node.style) { return p; }
+		}
+		return null;
+	},
+	_normalize: function(property) {
+		return property.replace(/-([a-z])/g, function(match, letter) { return letter.toUpperCase(); });
+	},
+	_node: OZ.DOM.elm("div")
+}
+/* css3.oz.js content end */
+    </script>
+    <script>
+/* quaternion.js content start */
+var Quaternion = OZ.Class();
+
+Quaternion.fromRotation = function(axis, angle) {
+	var DEG2RAD = Math.PI/180;
+	var a = angle * DEG2RAD;
+	
+	var sin = Math.sin(a/2);
+	var cos = Math.cos(a/2);
+	
+	return new this(
+		axis[0]*sin, axis[1]*sin, axis[2]*sin, 
+		cos
+	);
+}
+
+Quaternion.fromUnit = function() {
+	return new this(0, 0, 0, 1);
+}
+
+Quaternion.prototype.init = function(x, y, z, w) {
+	this.x = x;
+	this.y = y;
+	this.z = z;
+	this.w = w;
+}
+
+Quaternion.prototype.normalize = function() {
+	var norm = Math.sqrt(this.x*this.x + this.y*this.y + this.z*this.z + this.w*this.w);
+	return new this.constructor(this.x/norm, this.y/norm, this.z/norm, this.w/norm);
+}
+
+Quaternion.prototype.conjugate = function() {
+	return new this.constructor(-this.x, -this.y, -this.z, this.w);
+}
+
+Quaternion.prototype.toString = function() {
+	return [this.x, this.y, this.z, this.w].toString(", ");
+}
+
+Quaternion.prototype.multiply = function(q) {
+	var p = this;
+	
+	var x = p.w*q.x + p.x*q.w + p.y*q.z - p.z*q.y;
+	var y = p.w*q.y + p.y*q.w + p.z*q.x - p.x*q.z;
+	var z = p.w*q.z + p.z*q.w + p.x*q.y - p.y*q.x;
+	var w = p.w*q.w - p.x*q.x - p.y*q.y - p.z*q.z;
+	
+	return new this.constructor(x, y, z, w);
+}
+
+Quaternion.prototype.toAxis = function() {
+	return [this.x, this.y, this.z];
+}
+
+Quaternion.prototype.toAngle = function() {
+	var RAD2DEG = 180/Math.PI;
+	return RAD2DEG * 2 * Math.acos(this.w);
+}
+
+Quaternion.prototype.toRotation = function() {
+	var axis = this.toAxis();
+	var angle = this.toAngle();
+	return "rotate3d(" + axis[0].toFixed(10) + "," + axis[1].toFixed(10) + "," + axis[2].toFixed(10) + "," + angle.toFixed(10) + "deg)";
+}
+
+Quaternion.prototype.toRotations = function() {
+	var RAD2DEG = 180/Math.PI;
+	
+	var x = RAD2DEG * Math.atan2(2*(this.w*this.x + this.y*this.z), 1 - 2*(this.x*this.x + this.y*this.y));
+	var y = RAD2DEG * Math.asin(2*(this.w*this.y - this.x*this.z));
+	var z = RAD2DEG * Math.atan2(2*(this.w*this.z + this.x*this.y), 1 - 2*(this.y*this.y + this.z*this.z));
+	
+	if (x < 0) { x += 360; }
+	if (y < 0) { y += 360; }
+	if (z < 0) { z += 360; }
+	
+	return "rotateX(" + x.toFixed(10) + "deg) rotateY(" + y.toFixed(10) + "deg) rotate(" + z.toFixed(10) + "deg)";
+}
+/* quaternion.js content end */
+    </script>
+    <script>
+/* rubik.js content start */
+Array.prototype.clone = function() {
+	var c = [];
+	var len = this.length;
+	for (var i=0;i<len;i++) { c.push(this[i]); }
+	return c;
+}
+
+Array.prototype.random = function() {
+	return this[Math.floor(Math.random()*this.length)];
+}
+
+var Face = OZ.Class();
+Face.SIZE	= 100;
+Face.LEFT	= 0;
+Face.RIGHT	= 1;
+Face.TOP	= 2;
+Face.BOTTOM	= 3;
+Face.FRONT	= 4;
+Face.BACK	= 5;
+
+Face.ROTATION = [
+	[Face.TOP, Face.FRONT, Face.BOTTOM, Face.BACK].reverse(),
+	[Face.LEFT, Face.BACK, Face.RIGHT, Face.FRONT].reverse(),
+	[Face.LEFT, Face.BOTTOM, Face.RIGHT, Face.TOP].reverse()
+];
+
+Face.prototype.init = function(cube, type) {
+	this._cube = cube;
+	this._type = type;
+	this._color = null;
+	/*
+	 * Custom extension: assign a numeric label to this face in hard mode.
+	 * When present, this value will be preserved through rotations and
+	 * scrambles.  It does not impact the logical colour of the face.
+	 */
+	this._number = null;
+	this._node = OZ.DOM.elm("div", {className:"face face"+type, width:Face.SIZE+"px", height:Face.SIZE+"px", position:"absolute", left:"0px", top:"0px"});
+	OZ.CSS3.set(this._node, "box-sizing", "border-box");
+//	OZ.CSS3.set(this._node, "backface-visibility", "hidden");
+
+	switch (type) {
+		case Face.LEFT:
+			OZ.CSS3.set(this._node, "transform-origin", "100% 50%");
+			OZ.CSS3.set(this._node, "transform", "translate3d(-"+Face.SIZE+"px, 0px, 0px) rotateY(-90deg)");
+		break;
+		case Face.RIGHT:
+			OZ.CSS3.set(this._node, "transform-origin", "0% 50%");
+			OZ.CSS3.set(this._node, "transform", "translate3d("+Face.SIZE+"px, 0px, 0px) rotateY(90deg)");
+		break;
+		case Face.TOP:
+			OZ.CSS3.set(this._node, "transform-origin", "50% 100%");
+			OZ.CSS3.set(this._node, "transform", "translate3d(0px, -"+Face.SIZE+"px, 0px) rotateX(90deg)");
+		break;
+		case Face.BOTTOM:
+			OZ.CSS3.set(this._node, "transform-origin", "50% 0%");
+			OZ.CSS3.set(this._node, "transform", "translate3d(0px, "+Face.SIZE+"px, 0px) rotateX(-90deg)");
+		break;
+		case Face.FRONT:
+		break;
+		case Face.BACK:
+			OZ.CSS3.set(this._node, "transform", "translate3d(0px, 0px, -"+Face.SIZE+"px) rotateY(180deg)");
+		break;
+	}
+}
+
+Face.prototype.getCube = function() {
+	return this._cube;
+}
+
+Face.prototype.getNode = function() {
+	return this._node;
+}
+
+Face.prototype.getType = function() {
+	return this._type;
+}
+
+Face.prototype.setColor = function(color) {
+	this._color = color;
+	this._node.style.backgroundColor = color;
+}
+
+/**
+ * Assign or update a numeric label for this face.  In hard mode each
+ * sticker is labelled with a unique number.  When called, this method
+ * clears any existing content and inserts a centered <span> displaying
+ * the provided number.  The span uses flexbox for centering and a
+ * reasonably large font size relative to the Face.SIZE constant.
+ * @param {number|null} num Numeric label to apply, or null to remove
+ */
+Face.prototype.setNumber = function(num) {
+	this._number = num;
+	/* Clear current contents */
+	this._node.innerHTML = '';
+	if (num !== null && num !== undefined) {
+		var span = document.createElement('span');
+		span.textContent = num;
+		span.style.display = 'flex';
+		span.style.width = '100%';
+		span.style.height = '100%';
+		span.style.alignItems = 'center';
+		span.style.justifyContent = 'center';
+		span.style.fontSize = (Face.SIZE / 2) + 'px';
+		span.style.fontWeight = 'bold';
+		span.style.userSelect = 'none';
+        /* Prevent the label span from intercepting pointer events so that
+         * drag interactions on the cube function normally in hard mode. */
+        span.style.pointerEvents = 'none';
+		/* Colour of the label will be controlled via CSS for hard mode */
+		this._node.appendChild(span);
+	}
+};
+
+/**
+ * Retrieve the numeric label associated with this face, if any.
+ * Returns null when the face has no label (easy mode or interior face).
+ * @returns {number|null}
+ */
+Face.prototype.getNumber = function() {
+	return this._number;
+};
+
+Face.prototype.getColor = function() {
+	return this._color;
+}
+
+var Cube = OZ.Class();
+Cube.prototype.init = function(position) {
+	this._rotation = null;
+	this._position = position;
+	this._node = OZ.DOM.elm("div", {className:"cube", position:"absolute", width:Face.SIZE+"px", height:Face.SIZE+"px"});
+	this._faces = {};
+	this._tmpFaces = {};
+	OZ.CSS3.set(this._node, "transform-style", "preserve-3d");
+
+	this._update();
+}
+
+Cube.prototype.getFaces = function() {
+	return this._faces;
+}
+
+Cube.prototype.setFace = function(type, color) {
+    if (!(type in this._faces)) {
+        var face = new Face(this, type);
+        this._node.appendChild(face.getNode());
+        this._faces[type] = face;
+    }
+    /* When `color` is an object, treat it as a composite containing
+     * colour and numeric label.  Otherwise assume it is a simple colour
+     * string. */
+    if (color && typeof color === 'object' && ('color' in color || 'number' in color)) {
+        var clr = ('color' in color ? color.color : null);
+        var num = ('number' in color ? color.number : null);
+        if (clr !== null && clr !== undefined) { this._faces[type].setColor(clr); }
+        /* Only call setNumber if the method exists (it will in our
+         * extended Face class).  Passing null will clear any existing label. */
+        if (typeof this._faces[type].setNumber === 'function') { this._faces[type].setNumber(num); }
+    } else {
+        this._faces[type].setColor(color);
+        /* Clear any existing number if switching back to a plain colour */
+        if (typeof this._faces[type].setNumber === 'function') { this._faces[type].setNumber(null); }
+    }
+}
+
+Cube.prototype.setRotation = function(rotation) {
+	this._rotation = rotation;
+	this._update();
+}
+
+Cube.prototype.complete = function() {
+	for (var i=0;i<6;i++) {
+		if (i in this._faces) { continue; }
+		this.addFace(i, "black");
+	}
+}
+
+Cube.prototype.prepareColorChange = function(sourceCube, rotation) {
+    this._tmpFaces = {};
+    var sourceFaces = sourceCube.getFaces();
+    for (var p in sourceFaces) {
+        var sourceType = parseInt(p);
+        var targetType = this._rotateType(sourceType, rotation);
+        var face = sourceFaces[sourceType];
+        /*
+         * Preserve both the colour and numeric label of each face through
+         * rotations.  We store an object with keys `color` and `number` so
+         * that commitColorChange can apply both properties on the new face.
+         */
+        this._tmpFaces[targetType] = {
+            color: face.getColor(),
+            number: (typeof face.getNumber === 'function' ? face.getNumber() : null)
+        };
+    }
+}
+
+Cube.prototype.commitColorChange = function() {
+//	var parent = this._node.parentNode;
+//	parent.removeChild(this._node);
+
+	OZ.DOM.clear(this._node);
+	this._faces = {};
+	for (var p in this._tmpFaces) { 
+		var type = parseInt(p);
+		this.setFace(type, this._tmpFaces[p]); 
+	}
+	this._tmpFaces = {};
+	
+	this._rotation = null;
+	this._update();
+//	parent.appendChild(this._node);
+}
+
+Cube.prototype._rotateType = function(type, rotation) {
+	for (var i=0;i<3;i++) {
+		if (!rotation[i]) { continue; }
+		var faces = Face.ROTATION[i];
+		var index = faces.indexOf(type);
+		if (index == -1) { continue; } /* no rotation available */
+		index = (index + rotation[i] + faces.length) % faces.length;
+		return faces[index];
+	}
+	
+	return type;
+}
+
+Cube.prototype._update = function() {
+	var transform = "";
+	transform += "translate3d("+(-Face.SIZE/2)+"px, "+(-Face.SIZE/2)+"px, "+(-Face.SIZE/2)+"px) ";
+	if (this._rotation) { transform += this._rotation + " "; }
+
+	var half = Math.floor(Rubik.SIZE/2) - (Rubik.SIZE % 2 === 0 ? 1/2 : 0);
+	var x = this._position[0];
+	var y = this._position[1];
+	var z = -this._position[2];
+	x -= half;
+	y -= half;
+	z += half + 1/2;
+	transform += "translate3d("+(x*Face.SIZE)+"px, "+(y*Face.SIZE)+"px, "+(z*Face.SIZE)+"px)";
+
+	var prop = OZ.CSS3.getProperty("transform");
+	var val = this._rotation ? prop + " 300ms" : "";
+	OZ.CSS3.set(this._node, "transition", val);
+
+	OZ.CSS3.set(this._node, "transform", transform);
+}
+
+Cube.prototype.getPosition = function() {
+	return this._position;
+}
+
+Cube.prototype.getNode = function() {
+	return this._node;
+}
+
+Cube.prototype.getFaces = function() {
+	return this._faces;
+}
+
+var Rubik = OZ.Class();
+Rubik.SIZE = 3;
+/*
+ * When SHUFFLE_ON_START is true, the cube will scramble itself with a few
+ * random moves after construction.  Client code can disable this by setting
+ * Rubik.SHUFFLE_ON_START = false before instantiating a cube, which is
+ * useful for resets or to start from the solved state.
+ */
+Rubik.SHUFFLE_ON_START = true;
+Rubik.prototype.init = function() {
+	this._cubes = [];
+	this._faces = [];
+	this._faceNodes = [];
+	this._help = {};
+	this._drag = {
+		ec: [],
+		mouse: [],
+		face: null
+	};
+	
+	this._rotation = Quaternion.fromRotation([1, 0, 0], -35).multiply(Quaternion.fromRotation([0, 1, 0], 45));
+	this._node = OZ.DOM.elm("div", {position:"absolute", left:"50%", top:"55%", width:"0px", height:"0px"});
+	/*
+	 * Instead of always appending the cube to document.body, check for a custom
+	 * container element.  If an element with ID "cube-container" exists, append
+	 * the Rubik cube node to it; otherwise fall back to the body.  This
+	 * modification allows host pages to manage where the cube lives without
+	 * interfering with overlay UI elements such as timers or size pickers.
+	 */
+	var container = document.getElementById("cube-container");
+	(container || document.body).appendChild(this._node);
+	
+	OZ.CSS3.set(document.body, "perspective", "460px");
+	OZ.CSS3.set(this._node, "transform-style", "preserve-3d");
+	
+	this._build();
+	this._update();
+	OZ.Event.add(document.body, "mousedown touchstart", this._dragStart.bind(this));
+	
+	/* Scramble the cube on startup only if allowed by SHUFFLE_ON_START */
+	if (Rubik.SHUFFLE_ON_START) {
+		setTimeout(this.randomize.bind(this), 500);
+	}
+}
+
+Rubik.prototype.randomize = function() {
+	var remain = 10;
+	var cb = function() {
+		remain--;
+		if (remain > 0) { 
+			this._rotateRandom();
+		} else {
+			OZ.Event.remove(e);
+			
+			this._help.a = OZ.DOM.elm("p", {innerHTML:"Drag or swipe the background to rotate the whole cube."});
+			this._help.b = OZ.DOM.elm("p", {innerHTML:"Drag or swipe the cube to rotate its layers."});
+			/* Place help messages under the cube (in #cube-help) if it exists,
+			   replacing the ones from an earlier scramble. */
+			var helpBox = document.getElementById("cube-help");
+			if (helpBox) { OZ.DOM.clear(helpBox); }
+			var parent = helpBox || document.getElementById("cube-container") || document.body;
+			parent.appendChild(this._help.a);
+			parent.appendChild(this._help.b);
+			OZ.CSS3.set(this._help.a, "transition", "opacity 500ms");
+			OZ.CSS3.set(this._help.b, "transition", "opacity 500ms");
+			
+		}
+	}
+	var e = OZ.Event.add(null, "rotated", cb.bind(this));
+	this._rotateRandom();
+}
+
+Rubik.prototype._rotateRandom = function() {
+	var method = "_rotate" + ["X", "Y", "Z"].random();
+	var dir = [-1, 1].random();
+	var layer = Math.floor(Math.random()*Rubik.SIZE);
+	this[method](dir, layer);
+}
+
+Rubik.prototype._update = function() {
+	OZ.CSS3.set(this._node, "transform", "translateZ(" + (-Face.SIZE/2 - Face.SIZE) + "px) " + this._rotation.toRotation() + " translateZ("+(Face.SIZE/2)+"px)");
+}
+
+Rubik.prototype._eventToFace = function(e) {
+	if (document.elementFromPoint) {
+		e = (e.touches ? e.touches[0] : e);
+		var node = document.elementFromPoint(e.clientX, e.clientY);
+	} else {
+		var node = OZ.Event.target(e);
+	}
+	var index = this._faceNodes.indexOf(node);
+	if (index == -1) { return null; }
+	return this._faces[index];
+}
+
+Rubik.prototype._dragStart = function(e) {
+	this._faces = [];
+	this._faceNodes = [];
+	for (var i=0;i<this._cubes.length;i++) {
+		var faces = this._cubes[i].getFaces();
+		for (var p in faces) {
+			this._faces.push(faces[p]);
+			this._faceNodes.push(faces[p].getNode());
+		}
+	}
+	
+	OZ.Event.prevent(e);
+	this._drag.face = this._eventToFace(e);
+	e = (e.touches ? e.touches[0] : e);
+	this._drag.mouse = [e.clientX, e.clientY];
+	
+	this._drag.ec.push(OZ.Event.add(document.body, "mousemove touchmove", this._dragMove.bind(this)));
+	this._drag.ec.push(OZ.Event.add(document.body, "mouseup touchend", this._dragEnd.bind(this)));
+}
+
+Rubik.prototype._dragMove = function(e) {
+	if (e.touches && e.touches.length > 1) { return; }
+	
+	if (this._drag.face) { /* check second face for rotation */
+		var thisFace = this._eventToFace(e);
+		if (!thisFace || thisFace == this._drag.face) { return; }
+		this._dragEnd();
+		this._rotate(this._drag.face, thisFace);
+	} else { /* rotate cube */
+		e = (e.touches ? e.touches[0] : e);
+		var mouse = [e.clientX, e.clientY];
+		var dx = mouse[0] - this._drag.mouse[0];
+		var dy = mouse[1] - this._drag.mouse[1];
+		var norm = Math.sqrt(dx*dx+dy*dy);
+		if (!norm) { return; }
+		var N = [-dy/norm, dx/norm];
+		
+		this._drag.mouse = mouse;
+		this._rotation = Quaternion.fromRotation([N[0], N[1], 0], norm/2).multiply(this._rotation);
+		this._update();
+	}
+}
+
+Rubik.prototype._dragEnd = function(e) {
+	while (this._drag.ec.length) { OZ.Event.remove(this._drag.ec.pop()); }
+	
+	if (!this._drag.face && this._help.a) {
+		this._help.a.style.opacity = 0;
+		this._help.a = null;
+	}
+}
+
+Rubik.prototype._rotate = function(face1, face2) {
+	var t1 = face1.getType();
+	var t2 = face2.getType();
+	var pos1 = face1.getCube().getPosition();
+	var pos2 = face2.getCube().getPosition();
+	
+	/* find difference between cubes */
+	var diff = 0;
+	var diffIndex = -1;
+	for (var i=0;i<3;i++) {
+		var d = pos1[i]-pos2[i];
+		if (d) {
+			if (diffIndex != -1) { return; } /* different in >1 dimensions */
+			diff = (d > 0 ? 1 : -1);
+			diffIndex = i;
+		}
+	}
+	
+	if (t1 == t2) { /* same face => diffIndex != -1 */
+		switch (t1) {
+			case Face.FRONT:
+			case Face.BACK:
+				var coef = (t1 == Face.FRONT ? 1 : -1);
+				if (diffIndex == 0) { this._rotateY(coef*diff, pos1[1]); } else { this._rotateX(coef*diff, pos1[0]); }
+			break;
+
+			case Face.LEFT:
+			case Face.RIGHT:
+				var coef = (t1 == Face.LEFT ? 1 : -1);
+				if (diffIndex == 2) { this._rotateY(-coef*diff, pos1[1]); } else { this._rotateZ(coef*diff, pos1[2]); }
+			break;
+
+			case Face.TOP:
+			case Face.BOTTOM:
+				var coef = (t1 == Face.TOP ? 1 : -1);
+				if (diffIndex == 0) { this._rotateZ(-coef*diff, pos1[2]); } else { this._rotateX(-coef*diff, pos1[0]); }
+			break;
+		}
+		return;
+	}
+	
+	switch (t1) { /* different face => same cube, diffIndex == 1 */
+		case Face.FRONT:
+		case Face.BACK:
+			var coef = (t1 == Face.FRONT ? 1 : -1);
+			if (t2 == Face.LEFT) { this._rotateY(1 * coef, pos1[1]); }
+			if (t2 == Face.RIGHT) { this._rotateY(-1 * coef, pos1[1]); }
+			if (t2 == Face.TOP) { this._rotateX(1 * coef, pos1[0]); }
+			if (t2 == Face.BOTTOM) { this._rotateX(-1 * coef, pos1[0]); }
+		break;
+
+		case Face.LEFT:
+		case Face.RIGHT:
+			var coef = (t1 == Face.LEFT ? 1 : -1);
+			if (t2 == Face.FRONT) { this._rotateY(-1 * coef, pos1[1]); }
+			if (t2 == Face.BACK) { this._rotateY(1 * coef, pos1[1]); }
+			if (t2 == Face.TOP) { this._rotateZ(1 * coef, pos1[2]); }
+			if (t2 == Face.BOTTOM) { this._rotateZ(-1 * coef, pos1[2]); }
+		break;
+
+		case Face.TOP:
+		case Face.BOTTOM:
+			var coef = (t1 == Face.TOP ? 1 : -1);
+			if (t2 == Face.FRONT) { this._rotateX(-1 * coef, pos1[0]); }
+			if (t2 == Face.BACK) { this._rotateX(1 * coef, pos1[0]); }
+			if (t2 == Face.LEFT) { this._rotateZ(-1 * coef, pos1[2]); }
+			if (t2 == Face.RIGHT) { this._rotateZ(1 * coef, pos1[2]); }
+		break;
+	}
+
+}
+
+Rubik.prototype._rotateX = function(dir, layer) {
+	var cubes = [];
+	for (var i=0;i<Rubik.SIZE*Rubik.SIZE;i++) {
+		cubes.push(this._cubes[layer + i*Rubik.SIZE]);
+	}
+	this._rotateCubes(cubes, [dir, 0, 0]);
+}
+
+Rubik.prototype._rotateY = function(dir, layer) {
+	var cubes = [];
+	for (var i=0;i<Rubik.SIZE;i++) {
+		for (var j=0;j<Rubik.SIZE;j++) {
+			cubes.push(this._cubes[j + layer*Rubik.SIZE + i*Rubik.SIZE*Rubik.SIZE]);
+		}
+	}
+	this._rotateCubes(cubes, [0, -dir, 0]);
+}
+
+Rubik.prototype._rotateZ = function(dir, layer) {
+	var cubes = [];
+	var offset = layer * Rubik.SIZE * Rubik.SIZE;
+	for (var i=0;i<Rubik.SIZE*Rubik.SIZE;i++) {
+		cubes.push(this._cubes[offset+i]);
+	}
+	this._rotateCubes(cubes, [0, 0, dir]);
+}
+
+Rubik.prototype._rotateCubes = function(cubes, rotation) {
+	var suffixes = ["X", "Y", ""];
+	
+	var prefix = OZ.CSS3.getPrefix("transition");
+	if (prefix === null) {
+		this._finalizeRotation(cubes, rotation);
+	} else {
+		var cb = function() {
+			OZ.Event.remove(e);
+			this._finalizeRotation(cubes, rotation);
+		}
+		var e = OZ.Event.add(document.body, "webkitTransitionEnd transitionend MSTransitionEnd oTransitionEnd", cb.bind(this));
+
+		var str = "";
+		for (var i=0;i<3;i++) {
+			if (!rotation[i]) { continue; }
+			str = "rotate" + suffixes[i] + "(" + (90*rotation[i]) + "deg)";
+		}
+		for (var i=0;i<cubes.length;i++) { cubes[i].setRotation(str); }
+	}
+	
+}
+
+/**
+ * Remap colors
+ */
+Rubik.prototype._finalizeRotation = function(cubes, rotation) {
+	var direction = 0;
+	for (var i=0;i<3;i++) { 
+		if (rotation[i]) { direction = rotation[i]; } 
+	}
+	
+	if (rotation[0]) { direction *= -1; } /* FIXME wtf */
+	
+	var half = Math.floor(Rubik.SIZE/2) - (Rubik.SIZE % 2 === 0 ? 1/2 : 0);
+
+	for (var i=0;i<cubes.length;i++) {
+		var x = i % Rubik.SIZE - half;
+		var y = Math.floor(i / Rubik.SIZE) - half;
+		
+		var source = [y*direction + half, -x*direction + half];
+		var sourceIndex = source[0] + Rubik.SIZE*source[1];
+		
+		cubes[i].prepareColorChange(cubes[sourceIndex], rotation);
+	}
+	
+	for (var i=0;i<cubes.length;i++) { cubes[i].commitColorChange(); }
+	
+	setTimeout(function() {
+		if (this._help.b) {
+			this._help.b.style.opacity = 0;
+			this._help.b = null;
+		}
+		
+		this.dispatch("rotated");
+	}.bind(this), 100);
+}
+
+Rubik.prototype._build = function() {
+	for (var z=0;z<Rubik.SIZE;z++) {
+		for (var y=0;y<Rubik.SIZE;y++) {
+			for (var x=0;x<Rubik.SIZE;x++) {
+				var cube = new Cube([x, y, z]);
+				this._cubes.push(cube);
+				
+		/* Assign colors to outer faces dynamically based on the size of the puzzle.
+		 * The original implementation assumed a 3×3×3 cube (indices 0 and 2).  For
+		 * arbitrary sizes, we colour the first (index 0) and last (index Rubik.SIZE-1)
+		 * layers along each axis.  Feel free to adjust the colours to your liking.
+		 */
+		if (z == 0) { cube.setFace(Face.FRONT, "red"); }
+		if (z == Rubik.SIZE - 1) { cube.setFace(Face.BACK, "blue"); }
+		
+		if (x == 0) { cube.setFace(Face.LEFT, "green"); }
+		if (x == Rubik.SIZE - 1) { cube.setFace(Face.RIGHT, "yellow"); }
+		
+		if (y == 0) { cube.setFace(Face.TOP, "cyan"); }
+		if (y == Rubik.SIZE - 1) { cube.setFace(Face.BOTTOM, "teal"); }
+				
+				// cube.complete();
+				
+				this._node.appendChild(cube.getNode());
+			}
+		}
+	}
+
+}
+
+
+/* rubik.js content end */
+    </script>
+    <script>
+/* ======================================================================
+ * Permutation-circle view
+ * ----------------------------------------------------------------------
+ * Every layer of the cube is drawn as a circle.  The circles come in three
+ * families of concentric circles, one family per axis:
+ *     X family (L … M … R)   centred bottom-right
+ *     Y family (D … E … U)   centred at the top
+ *     Z family (B … S … F)   centred bottom-left
+ * A sticker belongs to exactly two layer rings (the two axes that are
+ * perpendicular to its face), so it is drawn where those two circles cross.
+ * Two circles cross twice: the crossing on the inner side of the triangle
+ * holds the R / U / F faces, the outer crossing holds L / D / B.  With the
+ * radii shrinking towards the R / U / F side, the order of the stickers
+ * around every circle is exactly their order around the layer on the real
+ * cube, so a quarter turn is a slide of its stickers along that circle.
+ * The face that turns with an outer layer sits at (or opposite) the centre
+ * of its family and spins in place.
+ *
+ * The sticker permutation for each turn is computed with the same remapping
+ * rules as rubik.js (_finalizeRotation), so both halves always agree; after
+ * each turn the view is also checked against the 3D cube and resynced if
+ * anything ever differs.
+ * ====================================================================== */
+function createCircleView(opts) {
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var svg = document.getElementById('circle-svg');
+  var viewport = document.getElementById('circle-viewport');
+  var ringLayer = document.getElementById('circle-rings');
+  var labelLayer = document.getElementById('circle-labels');
+  var dotLayer = document.getElementById('circle-dots');
+  var emptyMsg = document.getElementById('circle-empty');
+  var zoomSlider = document.getElementById('circle-zoom-slider');
+  var zoomVal = document.getElementById('circle-zoom-val');
+  var fitBtn = document.getElementById('circle-fit-btn');
+
+  var D = 200;            // distance between the three family centres (svg units)
+  var SPREAD = 0.22;      // layer radii run from D*(1+SPREAD) down to D*(1-SPREAD)
+  var ANIM_MS = 280;      // a little shorter than the 300 ms cube turn
+  var HIT_PX = 14;        // how close (screen px) the pointer must be to grab a circle
+  var FOOT_PX = 64;       // room kept free at the bottom for the move list
+  var TAU = Math.PI * 2;
+  var AXES = ['X', 'Y', 'Z'];
+
+  var H = D / Math.sqrt(3);          // centroid → vertex distance
+  var CENTERS = {
+    Y: { x: 0, y: -H },              // top
+    X: { x: D / 2, y: H / 2 },       // bottom-right
+    Z: { x: -D / 2, y: H / 2 }       // bottom-left
+  };
+  // [negative-face layer, middle layer, positive-face layer] names per axis
+  var NAMES = { X: ['L', 'M', 'R'], Y: ['D', 'E', 'U'], Z: ['B', 'S', 'F'] };
+  var FACE_AXIS = {};
+  FACE_AXIS[Face.LEFT] = 'X'; FACE_AXIS[Face.RIGHT] = 'X';
+  FACE_AXIS[Face.TOP] = 'Y'; FACE_AXIS[Face.BOTTOM] = 'Y';
+  FACE_AXIS[Face.FRONT] = 'Z'; FACE_AXIS[Face.BACK] = 'Z';
+
+  var n = 0, hard = false, built = false;
+  var rings = [], ringByKey = {};
+  var locs = [];           // exterior sticker locations, encoded cubeIndex*6 + faceType
+  var pos = {};            // loc -> {x, y}
+  var faceCenter = {};     // faceType -> {x, y}
+  var stickers = [];       // {color, number, loc, el, circle, text, x, y}
+  var plusSense = {};      // axis -> library dir that is a right-hand (positive) turn about +axis
+  var screenSense = {};    // axis -> on-screen direction (+1 = clockwise) of library dir +1
+  var dotR = 12;
+  var bounds = null;
+  var zoom = 1, panX = 0, panY = 0;
+  var view = { s: 1, tx: 0, ty: 0 };
+  var anim = null, rafId = 0;
+  var hoverRing = null;
+  var gesture = null;
+
+  /* ---------- small helpers ---------- */
+  function svgEl(name, attrs) {
+    var el = document.createElementNS(SVG_NS, name);
+    for (var k in attrs) { el.setAttribute(k, attrs[k]); }
+    return el;
+  }
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  function wrapPi(a) { a = ((a + Math.PI) % TAU + TAU) % TAU - Math.PI; return a; }
+  function cubeXYZ(c) { return [c % n, Math.floor(c / n) % n, Math.floor(c / (n * n))]; }
+  // Index of a layer inside its family: 0 = L / D / B side, n-1 = R / U / F side
+  function famIndex(axis, layer) { return axis === 'X' ? layer : n - 1 - layer; }
+  function libLayer(axis, k) { return axis === 'X' ? k : n - 1 - k; }
+  function radius(k) { return D * (1 + SPREAD * (1 - 2 * k / (n - 1))); }
+
+  /* ---------- geometry ---------- */
+  // Crossing of circle (family fa, index ka) and circle (fb, kb): the one nearer
+  // to the third family's centre when `inner`, otherwise the far one.
+  function intersect(fa, ka, fb, kb, inner) {
+    var P = CENTERS[fa], Q = CENTERS[fb];
+    var third = AXES.filter(function (a) { return a !== fa && a !== fb; })[0];
+    var T = CENTERS[third];
+    var r1 = radius(ka), r2 = radius(kb);
+    var dx = Q.x - P.x, dy = Q.y - P.y, d = Math.hypot(dx, dy);
+    var a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+    var h = Math.sqrt(Math.max(0, r1 * r1 - a * a));
+    var bx = P.x + a * dx / d, by = P.y + a * dy / d;
+    var p1 = { x: bx - h * dy / d, y: by + h * dx / d };
+    var p2 = { x: bx + h * dy / d, y: by - h * dx / d };
+    var p1Near = dist(p1, T) < dist(p2, T);
+    return (p1Near === inner) ? p1 : p2;
+  }
+  function reflect(P, A, B) {
+    var dx = B.x - A.x, dy = B.y - A.y;
+    var t = ((P.x - A.x) * dx + (P.y - A.y) * dy) / (dx * dx + dy * dy);
+    return { x: 2 * (A.x + t * dx) - P.x, y: 2 * (A.y + t * dy) - P.y };
+  }
+  // rubik.js coordinates: x → right, y → down, z → back.  Layer indices of
+  // the circle families: u = x, v = n-1-y, w = n-1-z (a right-handed frame
+  // whose positive faces are RIGHT, TOP and FRONT).
+  function locPoint(loc) {
+    var c = Math.floor(loc / 6), t = loc % 6, p = cubeXYZ(c);
+    var u = p[0], v = n - 1 - p[1], w = n - 1 - p[2];
+    switch (t) {
+      case Face.RIGHT:  return intersect('Y', v, 'Z', w, true);
+      case Face.LEFT:   return intersect('Y', v, 'Z', w, false);
+      case Face.TOP:    return intersect('X', u, 'Z', w, true);
+      case Face.BOTTOM: return intersect('X', u, 'Z', w, false);
+      case Face.FRONT:  return intersect('X', u, 'Y', v, true);
+      case Face.BACK:   return intersect('X', u, 'Y', v, false);
+    }
+    return { x: 0, y: 0 };
+  }
+  function exteriorLocs() {
+    var out = [];
+    for (var c = 0; c < n * n * n; c++) {
+      var p = cubeXYZ(c);
+      if (p[0] === 0) out.push(c * 6 + Face.LEFT);
+      if (p[0] === n - 1) out.push(c * 6 + Face.RIGHT);
+      if (p[1] === 0) out.push(c * 6 + Face.TOP);
+      if (p[1] === n - 1) out.push(c * 6 + Face.BOTTOM);
+      if (p[2] === 0) out.push(c * 6 + Face.FRONT);
+      if (p[2] === n - 1) out.push(c * 6 + Face.BACK);
+    }
+    return out;
+  }
+
+  /* ---------- the permutation of one turn (mirrors rubik.js) ---------- */
+  function moveMapping(axis, layer, dir) {
+    var slots = [], rotation, i, j;
+    if (axis === 'X') {
+      for (i = 0; i < n * n; i++) { slots.push(layer + i * n); }
+      rotation = [dir, 0, 0];
+    } else if (axis === 'Y') {
+      for (i = 0; i < n; i++) { for (j = 0; j < n; j++) { slots.push(j + layer * n + i * n * n); } }
+      rotation = [0, -dir, 0];
+    } else {
+      for (i = 0; i < n * n; i++) { slots.push(layer * n * n + i); }
+      rotation = [0, 0, dir];
+    }
+    var direction = 0;
+    for (i = 0; i < 3; i++) { if (rotation[i]) { direction = rotation[i]; } }
+    if (rotation[0]) { direction *= -1; }
+    var half = Math.floor(n / 2) - (n % 2 === 0 ? 1 / 2 : 0);
+    var cubeMap = {};   // source cube index -> destination cube index
+    for (i = 0; i < slots.length; i++) {
+      var x = i % n - half, y = Math.floor(i / n) - half;
+      var sx = Math.round(y * direction + half), sy = Math.round(-x * direction + half);
+      cubeMap[slots[sx + n * sy]] = slots[i];
+    }
+    return { cubeMap: cubeMap, rotation: rotation };
+  }
+  function mapLoc(loc, mp) {
+    var c = Math.floor(loc / 6), t = loc % 6;
+    if (!(c in mp.cubeMap)) { return loc; }
+    return mp.cubeMap[c] * 6 + Cube.prototype._rotateType(t, mp.rotation);
+  }
+  function ringLocs(axis, layer) {
+    var idx = axis === 'X' ? 0 : axis === 'Y' ? 1 : 2;
+    return locs.filter(function (l) {
+      return cubeXYZ(Math.floor(l / 6))[idx] === layer && FACE_AXIS[l % 6] !== axis;
+    });
+  }
+
+  // Polar interpolation plan around centre C; returns the common direction.
+  // The direction is a majority vote: in a quarter turn three quarters of the
+  // ring's stickers hop a short gap and one quarter crosses the wide gap, so
+  // the short hops always win (a plain sum of angles could be fooled).
+  function planPolar(list, C) {
+    var sum = 0, i, m;
+    for (i = 0; i < list.length; i++) {
+      m = list[i];
+      m.cx = C.x; m.cy = C.y;
+      m.r0 = Math.hypot(m.from.x - C.x, m.from.y - C.y);
+      m.r1 = Math.hypot(m.to.x - C.x, m.to.y - C.y);
+      m.a0 = Math.atan2(m.from.y - C.y, m.from.x - C.x);
+      m.raw = Math.atan2(m.to.y - C.y, m.to.x - C.x) - m.a0;
+      if (m.r0 > 1e-6 && m.r1 > 1e-6) { sum += wrapPi(m.raw) >= 0 ? 1 : -1; }
+    }
+    var sign = sum >= 0 ? 1 : -1;
+    for (i = 0; i < list.length; i++) {
+      m = list[i];
+      if (m.r0 < 1e-6 || m.r1 < 1e-6) { m.delta = 0; continue; }
+      var d = ((m.raw % TAU) + TAU) % TAU;
+      if (sign < 0 && d > 0) { d -= TAU; }
+      m.delta = d;
+    }
+    return sign;
+  }
+
+  function computeSenses() {
+    // Right-hand turns about +u, +v, +w send TOP→FRONT, FRONT→RIGHT, RIGHT→TOP.
+    var probe = {
+      X: [0, Face.TOP, Face.FRONT],
+      Y: [0, Face.FRONT, Face.RIGHT],
+      Z: [n - 1, Face.RIGHT, Face.TOP]
+    };
+    AXES.forEach(function (a) {
+      var mp = moveMapping(a, 0, 1);
+      var pr = probe[a];
+      var to = mapLoc(pr[0] * 6 + pr[1], mp) % 6;
+      plusSense[a] = (to === pr[2]) ? 1 : -1;
+      var list = ringLocs(a, 0).map(function (l) { return { from: pos[l], to: pos[mapLoc(l, mp)] }; });
+      screenSense[a] = planPolar(list, CENTERS[a]);
+    });
+  }
+
+  /* ---------- notation ---------- */
+  function layerName(axis, k) {
+    var m = (n - 1) / 2, nm = NAMES[axis];
+    if (k === m) { return nm[1]; }
+    if (k > m) { var depth = n - 1 - k; return depth === 0 ? nm[2] : (depth + 1) + nm[2]; }
+    return k === 0 ? nm[0] : (k + 1) + nm[0];
+  }
+  function notation(axis, layer, dir) {
+    if (!built) { return ''; }
+    var k = famIndex(axis, layer), m = (n - 1) / 2;
+    var positiveTurn = (dir === plusSense[axis]);
+    // R/U/F-side layers (and S, which follows F) take their direction from the
+    // positive face; L/D/B-side layers, M (follows L) and E (follows D) from the
+    // negative one.  Clockwise seen from a positive face = negative turn.
+    var refPositive = k > m || (k === m && axis === 'Z');
+    var clockwise = refPositive ? !positiveTurn : positiveTurn;
+    return layerName(axis, k) + (clockwise ? '' : "'");
+  }
+
+  /* ---------- state ---------- */
+  function readState(rubik) {
+    var res = {};
+    rubik._cubes.forEach(function (cube, c) {
+      var faces = cube.getFaces();
+      for (var key in faces) {
+        var f = faces[key];
+        res[c * 6 + parseInt(key, 10)] = {
+          color: f.getColor(),
+          number: (typeof f.getNumber === 'function' ? f.getNumber() : null)
+        };
+      }
+    });
+    return res;
+  }
+  function paint(s) {
+    if (hard) {
+      s.circle.setAttribute('fill', '#ffffff');
+      s.text.textContent = (s.number === null || s.number === undefined) ? '' : s.number;
+    } else {
+      s.circle.setAttribute('fill', s.color || '#333');
+    }
+  }
+  function place(s, x, y) {
+    s.x = x; s.y = y;
+    s.el.setAttribute('transform', 'translate(' + x.toFixed(2) + ',' + y.toFixed(2) + ')');
+  }
+
+  /* ---------- build / clear ---------- */
+  function clear() {
+    stopAnim();
+    built = false;
+    rings = []; ringByKey = {}; stickers = []; locs = []; pos = {};
+    hoverRing = null; gesture = null;
+    while (ringLayer.firstChild) { ringLayer.removeChild(ringLayer.firstChild); }
+    while (labelLayer.firstChild) { labelLayer.removeChild(labelLayer.firstChild); }
+    while (dotLayer.firstChild) { dotLayer.removeChild(dotLayer.firstChild); }
+    svg.classList.remove('on-ring', 'panning', 'puzzle-hidden');
+    emptyMsg.style.display = '';
+  }
+
+  function build(rubik, size, isHard) {
+    clear();
+    n = size; hard = !!isHard; built = true;
+    locs = exteriorLocs();
+    locs.forEach(function (l) { pos[l] = locPoint(l); });
+
+    faceCenter = {};
+    faceCenter[Face.RIGHT] = CENTERS.X;
+    faceCenter[Face.TOP] = CENTERS.Y;
+    faceCenter[Face.FRONT] = CENTERS.Z;
+    faceCenter[Face.LEFT] = reflect(CENTERS.X, CENTERS.Y, CENTERS.Z);
+    faceCenter[Face.BOTTOM] = reflect(CENTERS.Y, CENTERS.X, CENTERS.Z);
+    faceCenter[Face.BACK] = reflect(CENTERS.Z, CENTERS.X, CENTERS.Y);
+
+    computeSenses();
+
+    // Dot size from the closest pair of sticker positions
+    var minD = Infinity;
+    for (var i = 0; i < locs.length; i++) {
+      for (var j = i + 1; j < locs.length; j++) {
+        var dd = dist(pos[locs[i]], pos[locs[j]]);
+        if (dd < minD) { minD = dd; }
+      }
+    }
+    dotR = Math.max(2, Math.min(15, 0.42 * minD));
+
+    // Circles and their labels
+    var showAllLabels = n <= 4;
+    AXES.forEach(function (a) {
+      var C = CENTERS[a], len = Math.hypot(C.x, C.y), ux = C.x / len, uy = C.y / len;
+      for (var k = 0; k < n; k++) {
+        var r = radius(k);
+        var el = svgEl('circle', { cx: C.x, cy: C.y, r: r, 'class': 'ring' });
+        ringLayer.appendChild(el);
+        var lab = svgEl('text', {
+          x: (C.x + ux * (r + 16)).toFixed(2),
+          y: (C.y + uy * (r + 16)).toFixed(2),
+          'class': 'ring-label' + (showAllLabels ? '' : ' hidden')
+        });
+        lab.textContent = layerName(a, k);
+        labelLayer.appendChild(lab);
+        var ring = { axis: a, k: k, layer: libLayer(a, k), r: r, cx: C.x, cy: C.y, el: el, labelEl: lab };
+        rings.push(ring);
+        ringByKey[a + k] = ring;
+      }
+    });
+
+    // Stickers, taken from the 3D cube's current state
+    var state = readState(rubik);
+    var maxNum = 6 * n * n;
+    var fontSize = dotR * (String(maxNum).length >= 3 ? 0.78 : 1.02);
+    locs.forEach(function (l) {
+      var st = state[l] || { color: '#333', number: null };
+      var g = svgEl('g', { 'class': 'dot' });
+      var c = svgEl('circle', { r: dotR.toFixed(2) });
+      g.appendChild(c);
+      var t = null;
+      if (hard) {
+        t = svgEl('text', { 'font-size': fontSize.toFixed(2) });
+        g.appendChild(t);
+      }
+      dotLayer.appendChild(g);
+      var s = { color: st.color, number: st.number, loc: l, el: g, circle: c, text: t, x: 0, y: 0 };
+      paint(s);
+      place(s, pos[l].x, pos[l].y);
+      stickers.push(s);
+    });
+
+    // View bounds: every circle plus room for the labels
+    bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    rings.forEach(function (r) {
+      bounds.minX = Math.min(bounds.minX, r.cx - r.r - 30);
+      bounds.maxX = Math.max(bounds.maxX, r.cx + r.r + 30);
+      bounds.minY = Math.min(bounds.minY, r.cy - r.r - 30);
+      bounds.maxY = Math.max(bounds.maxY, r.cy + r.r + 30);
+    });
+
+    emptyMsg.style.display = 'none';
+    resetView();
+  }
+
+  /* ---------- turning ---------- */
+  function onMove(axis, layer, dir) {
+    if (!built) { return; }
+    finishAnim();
+    var mp = moveMapping(axis, layer, dir);
+    var ringList = [], faceList = [];
+    stickers.forEach(function (s) {
+      var nl = mapLoc(s.loc, mp);
+      if (nl === s.loc) { return; }
+      var m = { s: s, from: pos[s.loc], to: pos[nl], nl: nl };
+      (FACE_AXIS[s.loc % 6] === axis ? faceList : ringList).push(m);
+    });
+    ringList.forEach(function (m) { m.s.loc = m.nl; });
+    faceList.forEach(function (m) { m.s.loc = m.nl; });
+    planPolar(ringList, CENTERS[axis]);
+    if (faceList.length) { planPolar(faceList, faceCenter[faceList[0].nl % 6]); }
+
+    var ring = ringByKey[axis + famIndex(axis, layer)];
+    anim = { start: performance.now(), list: ringList.concat(faceList), ring: ring };
+    ring.el.classList.add('active');
+    ring.labelEl.classList.add('active');
+    ringLayer.appendChild(ring.el);   // draw the turning circle on top
+    if (svg.classList.contains('puzzle-hidden')) { finishAnim(); return; }
+    rafId = requestAnimationFrame(step);
+  }
+  function ease(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+  function step(now) {
+    if (!anim) { return; }
+    var t = Math.min(1, (now - anim.start) / ANIM_MS), e = ease(t);
+    for (var i = 0; i < anim.list.length; i++) {
+      var m = anim.list[i];
+      var a = m.a0 + m.delta * e, r = m.r0 + (m.r1 - m.r0) * e;
+      place(m.s, m.cx + r * Math.cos(a), m.cy + r * Math.sin(a));
+    }
+    if (t < 1) { rafId = requestAnimationFrame(step); } else { finishAnim(); }
+  }
+  function finishAnim() {
+    if (!anim) { return; }
+    cancelAnimationFrame(rafId);
+    anim.list.forEach(function (m) { place(m.s, m.to.x, m.to.y); });
+    anim.ring.el.classList.remove('active');
+    anim.ring.labelEl.classList.remove('active');
+    anim = null;
+  }
+  function stopAnim() { cancelAnimationFrame(rafId); anim = null; }
+
+  // Compare with the 3D cube and repaint anything that differs.
+  function verify(rubik) {
+    if (!built || !rubik) { return true; }
+    var st = readState(rubik), bad = 0;
+    stickers.forEach(function (s) {
+      var q = st[s.loc];
+      if (q && (q.color !== s.color || q.number !== s.number)) {
+        bad++;
+        s.color = q.color; s.number = q.number;
+        paint(s);
+      }
+    });
+    if (bad) { console.warn('[circles] resynced ' + bad + ' sticker(s) from the 3D cube'); }
+    return bad === 0;
+  }
+
+  function setHidden(h) { svg.classList.toggle('puzzle-hidden', !!h); if (h) { finishAnim(); } }
+
+  /* ---------- view: zoom & pan ---------- */
+  function applyView() {
+    var w = svg.clientWidth, h = svg.clientHeight - FOOT_PX;
+    if (!bounds || w <= 0 || h <= 0) { return; }
+    var bw = bounds.maxX - bounds.minX, bh = bounds.maxY - bounds.minY;
+    var s = Math.min(w / bw, h / bh) * zoom;
+    var cx = (bounds.minX + bounds.maxX) / 2, cy = (bounds.minY + bounds.maxY) / 2;
+    view = { s: s, tx: w / 2 + panX - s * cx, ty: h / 2 + panY - s * cy };
+    viewport.setAttribute('transform', 'translate(' + view.tx.toFixed(2) + ',' + view.ty.toFixed(2) + ') scale(' + s.toFixed(5) + ')');
+  }
+  function setZoom(z) {
+    zoom = z;
+    zoomSlider.value = Math.round(z * 100);
+    zoomVal.textContent = Math.round(z * 100) + '%';
+    applyView();
+  }
+  function resetView() { panX = 0; panY = 0; setZoom(1); }
+  zoomSlider.addEventListener('input', function () { setZoom(parseInt(zoomSlider.value, 10) / 100); });
+  fitBtn.addEventListener('click', resetView);
+  window.addEventListener('resize', applyView);
+
+  /* ---------- pointer interaction ---------- */
+  function toDiagram(e) {
+    var rect = svg.getBoundingClientRect();
+    return { x: (e.clientX - rect.left - view.tx) / view.s, y: (e.clientY - rect.top - view.ty) / view.s };
+  }
+  function ringsNear(p) {
+    var tol = HIT_PX / view.s;
+    return rings.map(function (r) {
+      return { r: r, d: Math.abs(Math.hypot(p.x - r.cx, p.y - r.cy) - r.r) };
+    }).filter(function (o) { return o.d <= tol; }).sort(function (a, b) { return a.d - b.d; });
+  }
+  function setHover(r) {
+    if (r === hoverRing) { return; }
+    if (hoverRing) { hoverRing.el.classList.remove('hover'); hoverRing.labelEl.classList.remove('hover'); }
+    hoverRing = r;
+    if (r) { r.el.classList.add('hover'); r.labelEl.classList.add('hover'); }
+    svg.classList.toggle('on-ring', !!r);
+  }
+  function updateHover(e) {
+    if (!built) { return; }
+    var near = opts.canInteract() ? ringsNear(toDiagram(e)) : [];
+    setHover(near.length ? near[0].r : null);
+  }
+  // screenDir: +1 = clockwise on screen, -1 = counter-clockwise
+  function turn(ring, screenDir) {
+    var dir = (screenDir === screenSense[ring.axis]) ? 1 : -1;
+    opts.onTurn(ring.axis, ring.layer, dir);
+  }
+
+  svg.addEventListener('pointerdown', function (e) {
+    if (!built || gesture) { return; }
+    var p = toDiagram(e);
+    var near = opts.canInteract() ? ringsNear(p) : [];
+    gesture = {
+      id: e.pointerId, sx: e.clientX, sy: e.clientY, p: p, near: near,
+      ccw: e.button === 2 || e.shiftKey, mode: near.length ? 'ring' : 'pan',
+      done: false, panX0: panX, panY0: panY
+    };
+    try { svg.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    if (gesture.mode === 'pan') { svg.classList.add('panning'); }
+    e.preventDefault();
+  });
+  svg.addEventListener('pointermove', function (e) {
+    if (!gesture) { updateHover(e); return; }
+    if (e.pointerId !== gesture.id) { return; }
+    var dx = e.clientX - gesture.sx, dy = e.clientY - gesture.sy;
+    if (gesture.mode === 'pan') {
+      panX = gesture.panX0 + dx; panY = gesture.panY0 + dy;
+      applyView();
+      return;
+    }
+    if (gesture.done) { return; }
+    var len = Math.hypot(dx, dy);
+    if (len < 8) { return; }
+    // Pick the circle (of those under the pointer) whose direction best matches the drag
+    var best = null;
+    gesture.near.forEach(function (o) {
+      var rx = gesture.p.x - o.r.cx, ry = gesture.p.y - o.r.cy, rl = Math.hypot(rx, ry) || 1;
+      var score = (dx * (-ry / rl) + dy * (rx / rl)) / len;   // tangent of increasing angle = clockwise on screen
+      if (!best || Math.abs(score) > Math.abs(best.score)) { best = { ring: o.r, score: score }; }
+    });
+    if (best && Math.abs(best.score) > 0.35) {
+      gesture.done = true;
+      setHover(best.ring);
+      turn(best.ring, best.score > 0 ? 1 : -1);
+    }
+  });
+  function endGesture(e, cancelled) {
+    if (!gesture || e.pointerId !== gesture.id) { return; }
+    var g = gesture;
+    gesture = null;
+    svg.classList.remove('panning');
+    var moved = Math.hypot(e.clientX - g.sx, e.clientY - g.sy);
+    if (!cancelled && g.mode === 'ring' && !g.done && moved < 8 && opts.canInteract()) {
+      turn(g.near[0].r, g.ccw ? -1 : 1);
+    }
+    updateHover(e);
+  }
+  svg.addEventListener('pointerup', function (e) { endGesture(e, false); });
+  svg.addEventListener('pointercancel', function (e) { endGesture(e, true); });
+  svg.addEventListener('pointerleave', function () { if (!gesture) { setHover(null); } });
+  svg.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  return {
+    build: build,
+    clear: clear,
+    onMove: onMove,
+    verify: verify,
+    setHidden: setHidden,
+    notation: notation,
+    refit: applyView,
+    isBuilt: function () { return built; },
+    // exposed for testing / curiosity in the browser console
+    _debug: function () { return { n: n, rings: rings, stickers: stickers, pos: pos, screenSense: screenSense, plusSense: plusSense, moveMapping: moveMapping, mapLoc: mapLoc, ringLocs: ringLocs, centers: CENTERS }; }
+  };
+}
+    </script>
+    <script>
+      (function () {
+        let rubikInstance = null;
+        let timerInterval = null;
+        let startTime = 0;
+        let elapsed = 0;
+        let running = false;
+
+        const sizeContainer = document.getElementById('size-container');
+        const topBar = document.getElementById('top-bar');
+        const controlsBar = document.getElementById('controls');
+        const gameInfo = document.getElementById('game-info');
+        const timerSpan = document.getElementById('timer');
+        const timerButton = document.getElementById('timer-toggle');
+        const sizeInput = document.getElementById('size-input');
+        const startBtn = document.getElementById('start-game-btn');
+        const cubePanel = document.getElementById('cube-panel');
+        const cubeContainer = document.getElementById('cube-container');
+        const cubeHelp = document.getElementById('cube-help');
+        const circlePanel = document.getElementById('circle-panel');
+        const circleStatus = document.getElementById('circle-status');
+        const moveStrip = document.getElementById('move-strip');
+        const lastMoveEl = document.getElementById('last-move');
+        const scrambleBtn = document.getElementById('scramble-btn');
+        const solveBtn = document.getElementById('solve-btn');
+        const undoBtn = document.getElementById('undo-btn');
+        const redoBtn = document.getElementById('redo-btn');
+        const newGameBtn = document.getElementById('new-game-btn');
+        const zoomSlider = document.getElementById('zoom-slider');
+        const zoomVal = document.getElementById('zoom-val');
+
+        // Difficulty and scramble options
+        const difficultyEasyRadio = document.getElementById('difficulty-easy');
+        const difficultyHardRadio = document.getElementById('difficulty-hard');
+        const hideScrambleCheckbox = document.getElementById('hide-scramble-checkbox');
+
+        // Elements for the congratulations overlay
+        const congratsOverlay = document.getElementById('congrats-overlay');
+        const congratsMessage = document.getElementById('congrats-message');
+        const playAgainBtn = document.getElementById('play-again-btn');
+
+        // Current settings for the game
+        let selectedDifficulty = 'easy';
+        let hideScramble = true;
+
+        /**
+         * Apply numeric labels to each visible face when in hard mode.  Numbers
+         * are assigned sequentially across all exposed faces of the cube.  Each
+         * face (front, right, back, left, top, bottom) contains size*size
+         * consecutive numbers.  Backgrounds are forced to white; the
+         * underlying _color property is not modified, preserving solved
+         * detection.
+         * @param {number} size
+         */
+        function applyNumberLabels(size) {
+          if (!rubikInstance) return;
+          const facesByType = {};
+          facesByType[Face.FRONT]  = [];
+          facesByType[Face.RIGHT]  = [];
+          facesByType[Face.BACK]   = [];
+          facesByType[Face.LEFT]   = [];
+          facesByType[Face.TOP]    = [];
+          facesByType[Face.BOTTOM] = [];
+          // First clear all existing labels and set all faces to white.
+          for (const cube of rubikInstance._cubes) {
+            const faces = cube.getFaces();
+            for (const key in faces) {
+              const f = faces[key];
+              const node = f.getNode();
+              node.innerHTML = '';
+              node.style.backgroundColor = '#ffffff';
+            }
+          }
+          // Collect all outer faces grouped by type
+          for (const cube of rubikInstance._cubes) {
+            const [x, y, z] = cube._position;
+            const faces = cube.getFaces();
+            for (const key in faces) {
+              const type = parseInt(key, 10);
+              const isOuter =
+                (type === Face.FRONT && z === 0) ||
+                (type === Face.BACK  && z === size - 1) ||
+                (type === Face.LEFT  && x === 0) ||
+                (type === Face.RIGHT && x === size - 1) ||
+                (type === Face.TOP   && y === 0) ||
+                (type === Face.BOTTOM&& y === size - 1);
+              if (isOuter) {
+                facesByType[type].push(faces[key]);
+              }
+            }
+          }
+          // Sort each list of faces by their cube position (row by row) to
+          // ensure deterministic ordering.
+          const sortFaces = (arr) => {
+            return arr.sort((a, b) => {
+              const pa = a.getCube()._position;
+              const pb = b.getCube()._position;
+              if (pa[1] !== pb[1]) return pa[1] - pb[1];
+              if (pa[0] !== pb[0]) return pa[0] - pb[0];
+              return pa[2] - pb[2];
+            });
+          };
+          for (const t in facesByType) {
+            facesByType[t] = sortFaces(facesByType[t]);
+          }
+          // Numbering order: front (red), right (yellow), back (blue),
+          // left (green), top (cyan), bottom (teal).
+          const faceOrder = [Face.FRONT, Face.RIGHT, Face.BACK, Face.LEFT, Face.TOP, Face.BOTTOM];
+          let count = 1;
+          for (const ft of faceOrder) {
+            const list = facesByType[ft];
+            for (const face of list) {
+              const node = face.getNode();
+              node.innerHTML = '';
+              node.style.backgroundColor = '#ffffff';
+              if (typeof face.setNumber === 'function') {
+                face.setNumber(count);
+              }
+              count++;
+            }
+          }
+        }
+
+        /**
+         * Refresh numeric labels on all faces when in hard mode.  This does not
+         * reassign numbers; it keeps every face white and every number black.
+         */
+        function refreshNumberLabels() {
+          if (!rubikInstance) return;
+          for (const cube of rubikInstance._cubes) {
+            const faces = cube.getFaces();
+            for (const key in faces) {
+              const f = faces[key];
+              const node = f.getNode();
+              node.style.backgroundColor = '#ffffff';
+              const span = node.firstChild;
+              if (span && span.style) {
+                span.style.color = '#000';
+              }
+            }
+          }
+        }
+
+        // rubik.js listens for mousedown/touchstart on <body> (and calls
+        // preventDefault), so keep presses on the UI from reaching it.
+        // Otherwise dragging a slider or the circles would also spin the cube.
+        [topBar, sizeContainer, circlePanel, congratsOverlay].concat(Array.from(document.querySelectorAll('.panel-head'))).forEach((el) => {
+          ['mousedown', 'touchstart'].forEach((evt) => {
+            el.addEventListener(evt, function (e) { e.stopPropagation(); });
+          });
+        });
+        // rubik.js finishes a layer turn on *any* transitionend that bubbles up
+        // to <body>; make sure only the cube's own transitions can do that.
+        [topBar, sizeContainer, circlePanel, cubeHelp, congratsOverlay].forEach((el) => {
+          el.addEventListener('transitionend', function (e) { e.stopPropagation(); });
+        });
+
+        // Move history for undo/redo
+        let moveHistory = [];
+        let redoHistory = [];
+        let recordingEnabled = true;
+        // Flag indicating whether the cube is being scrambled (used to separate player moves from scramble moves)
+        let isScrambling = false;
+        // Counter of remaining moves during a scramble.
+        let scrambleMovesRemaining = 0;
+        // Flag set when the player has made a move that left the cube unsolved.
+        let wasUnsolvedByPlayer = false;
+        // Congratulations are only displayed if the user solves the cube
+        // after one or more scrambles.
+        let hasScrambled = false;
+
+        // Layer turns that have started on the current cube but not finished.
+        let activeTurns = 0;
+        // A player move finished? Check for a solved cube once the turn lands.
+        let pendingSolvedCheck = false;
+        // True while the Solve button is replaying moves backwards.
+        let isSolving = false;
+        let solveTimers = [];
+        // Turns requested from the circles while another turn is still running.
+        const turnQueue = [];
+
+        // The circle view (right half)
+        const circleView = createCircleView({
+          onTurn: requestCircleTurn,
+          canInteract: canUseCircles
+        });
+
+        /**
+         * Enable or disable undo/redo buttons based on the current histories,
+         * and refresh the move list under the circles.
+         */
+        function updateButtons() {
+          undoBtn.disabled = (moveHistory.length === 0);
+          redoBtn.disabled = (redoHistory.length === 0 || moveHistory.length === 0);
+          renderMoveList();
+        }
+
+        /** Show the player's moves in cube notation under the circles. */
+        function renderMoveList() {
+          moveStrip.textContent = '';
+          lastMoveEl.textContent = '';
+          if (!rubikInstance || !circleView.isBuilt()) return;
+          const moves = moveHistory
+            .filter((m) => m.isPlayer)
+            .map((m) => circleView.notation(m.type, m.layer, m.dir));
+          if (!moves.length) return;
+          const MAX = 18;
+          const shown = moves.slice(-MAX);
+          if (moves.length > MAX) moveStrip.appendChild(document.createTextNode('… '));
+          shown.forEach((s, i) => {
+            if (i === shown.length - 1) {
+              const span = document.createElement('span');
+              span.className = 'last';
+              span.textContent = s;
+              moveStrip.appendChild(span);
+            } else {
+              moveStrip.appendChild(document.createTextNode(s + ' '));
+            }
+          });
+          const big = document.createElement('div');
+          big.className = 'big';
+          big.textContent = moves[moves.length - 1];
+          const count = document.createElement('div');
+          count.className = 'count';
+          count.textContent = moves.length + (moves.length === 1 ? ' move' : ' moves');
+          lastMoveEl.appendChild(big);
+          lastMoveEl.appendChild(count);
+        }
+
+        /** Hide or show the puzzle in both halves (used for hidden scrambles). */
+        function setPuzzleHidden(hidden) {
+          cubeContainer.style.visibility = hidden ? 'hidden' : 'visible';
+          circleView.setHidden(hidden);
+          circleStatus.textContent = hidden ? 'Scrambling…' : '';
+        }
+
+        /**
+         * Determine whether the current cube is solved.  This checks that all
+         * stickers on each face type share the same colour.
+         * @returns {boolean}
+         */
+        function isCubeSolved() {
+          if (!rubikInstance) return false;
+          const faceColors = {};
+          for (let i = 0; i < rubikInstance._cubes.length; i++) {
+            const faces = rubikInstance._cubes[i].getFaces();
+            for (const faceType in faces) {
+              const color = faces[faceType].getColor();
+              if (faceColors[faceType] === undefined) {
+                faceColors[faceType] = color;
+              } else if (faceColors[faceType] !== color) {
+                return false;
+              }
+            }
+          }
+          return true;
+        }
+
+        /**
+         * Check whether the cube has been solved by the player.  If so,
+         * present a congratulatory message that includes the number of
+         * moves performed by the player (excluding scramble moves and undo/redo).
+         */
+        function checkSolved() {
+          const playerMoveCount = moveHistory.reduce((acc, m) => acc + (m.isPlayer ? 1 : 0), 0);
+          if (playerMoveCount === 0) { return; }
+          if (!hasScrambled) { return; }
+          if (!isCubeSolved()) { return; }
+          if (!wasUnsolvedByPlayer) { return; }
+          pauseTimer();
+          congratsMessage.textContent = `You have successfully done it in ${playerMoveCount} move${playerMoveCount === 1 ? '' : 's'}!`;
+          congratsOverlay.style.display = 'flex';
+          controlsBar.style.display = 'none';
+          wasUnsolvedByPlayer = false;
+        }
+
+        /**
+         * Leave the current game and show the size selection again.
+         */
+        function backToMenu() {
+          solveTimers.forEach(clearTimeout);
+          solveTimers = [];
+          congratsOverlay.style.display = 'none';
+          sizeContainer.style.display = 'flex';
+          controlsBar.style.display = 'none';
+          gameInfo.textContent = '';
+          resetTimer();
+          clearCube();
+          rubikInstance = null;
+          moveHistory = [];
+          redoHistory = [];
+          recordingEnabled = true;
+          wasUnsolvedByPlayer = false;
+          hasScrambled = false;
+          isScrambling = false;
+          scrambleMovesRemaining = 0;
+          isSolving = false;
+          activeTurns = 0;
+          pendingSolvedCheck = false;
+          turnQueue.length = 0;
+          setPuzzleHidden(false);
+          updateButtons();
+        }
+
+        // Play again button returns to the start screen
+        playAgainBtn.addEventListener('click', backToMenu);
+        newGameBtn.addEventListener('click', function () {
+          if (moveHistory.length && !confirm('Leave this game and start a new one?')) return;
+          backToMenu();
+        });
+
+        // Monkey patch rotate methods to record moves and to drive the circle view
+        ['X', 'Y', 'Z'].forEach(function (axis) {
+          const orig = Rubik.prototype['_rotate' + axis];
+          Rubik.prototype['_rotate' + axis] = function (dir, layer) {
+            const current = (this === rubikInstance);
+            if (current) {
+              if (recordingEnabled) {
+                recordMove(axis, layer, dir);
+              }
+              activeTurns++;
+              circleView.onMove(axis, layer, dir);
+            }
+            orig.call(this, dir, layer);
+          };
+        });
+        // ...and notice when a turn has landed on the cube
+        const origFinalize = Rubik.prototype._finalizeRotation;
+        Rubik.prototype._finalizeRotation = function (cubes, rotation) {
+          origFinalize.call(this, cubes, rotation);
+          if (this !== rubikInstance) return;
+          activeTurns = Math.max(0, activeTurns - 1);
+          if (activeTurns === 0) onTurnsSettled();
+        };
+
+        function onTurnsSettled() {
+          // Safety net: the circles must always show exactly what the cube shows
+          circleView.verify(rubikInstance);
+          if (turnQueue.length) {
+            const next = turnQueue.shift();
+            setTimeout(() => runCircleTurn(next), 0);
+            return;
+          }
+          // Check for a solved cube now that the turn has really happened
+          if (pendingSolvedCheck) {
+            pendingSolvedCheck = false;
+            if (!isCubeSolved()) {
+              wasUnsolvedByPlayer = true;
+            } else {
+              checkSolved();
+            }
+          }
+        }
+
+        /* Turns requested from the circle view */
+        function canUseCircles() {
+          return !!rubikInstance && !isScrambling && !isSolving && congratsOverlay.style.display !== 'flex';
+        }
+        function requestCircleTurn(axis, layer, dir) {
+          if (!canUseCircles()) return;
+          const m = { axis, layer, dir };
+          if (activeTurns > 0 || turnQueue.length) {
+            if (turnQueue.length < 3) turnQueue.push(m);
+            return;
+          }
+          runCircleTurn(m);
+        }
+        function runCircleTurn(m) {
+          if (!canUseCircles()) { turnQueue.length = 0; return; }
+          // Recorded exactly like a turn made by dragging on the 3D cube
+          applyMove({ type: m.axis, layer: m.layer, dir: m.dir });
+        }
+
+        function recordMove(type, layer, dir) {
+          // Moves triggered during scrambling or while recording is disabled
+          // (undo/redo/solve) are not counted as player moves.
+          const isLayerRotation = (typeof layer === 'number');
+          // Remember this before the counter runs out, so the last scramble
+          // move is not mistaken for a player move.
+          const isScrambleMove = isScrambling && scrambleMovesRemaining > 0;
+          if (isScrambleMove) {
+            scrambleMovesRemaining--;
+            if (scrambleMovesRemaining === 0) {
+              // Scramble finished; allow player moves again and reveal the cube
+              isScrambling = false;
+              setPuzzleHidden(false);
+              if (selectedDifficulty === 'hard') {
+                setTimeout(() => {
+                  refreshNumberLabels();
+                }, 50);
+              }
+            }
+          }
+          const isPlayerMove = !isScrambleMove && !isScrambling && recordingEnabled && isLayerRotation;
+          moveHistory.push({ type, layer, dir, isPlayer: isPlayerMove });
+          // Clear redo history whenever a new move occurs
+          redoHistory = [];
+          if (isPlayerMove) {
+            if (!wasUnsolvedByPlayer && !isCubeSolved()) {
+              wasUnsolvedByPlayer = true;
+            }
+            // The solved check runs once the turn has finished (onTurnsSettled)
+            pendingSolvedCheck = true;
+          }
+          updateButtons();
+        }
+
+        function invertMove(move) {
+          return { type: move.type, layer: move.layer, dir: -move.dir };
+        }
+
+        function applyMove(move) {
+          switch (move.type) {
+            case 'X':
+              rubikInstance._rotateX(move.dir, move.layer);
+              break;
+            case 'Y':
+              rubikInstance._rotateY(move.dir, move.layer);
+              break;
+            case 'Z':
+              rubikInstance._rotateZ(move.dir, move.layer);
+              break;
+          }
+        }
+
+        function undoMove() {
+          if (!rubikInstance || !moveHistory.length) return;
+          const move = moveHistory.pop();
+          redoHistory.push(move);
+          const inv = invertMove(move);
+          recordingEnabled = false;
+          applyMove(inv);
+          recordingEnabled = true;
+          updateButtons();
+          pendingSolvedCheck = true;
+        }
+
+        function redoMove() {
+          if (!rubikInstance || !redoHistory.length) return;
+          const move = redoHistory.pop();
+          moveHistory.push(move);
+          recordingEnabled = false;
+          applyMove(move);
+          recordingEnabled = true;
+          updateButtons();
+          pendingSolvedCheck = true;
+        }
+
+        function solveCube() {
+          /*
+           * Solve (unscramble) the cube by reversing all recorded moves.
+           * Recorded moves are suppressed while replaying to avoid
+           * interfering with the history.
+           */
+          if (!rubikInstance) return;
+          if (!moveHistory.length) return;
+          const movesToUndo = moveHistory.slice().reverse();
+          turnQueue.length = 0;
+          isSolving = true;
+          circleStatus.textContent = 'Solving…';
+          recordingEnabled = false;
+          const animationDelay = 300; // milliseconds between moves
+          movesToUndo.forEach((move, index) => {
+            const inv = invertMove(move);
+            solveTimers.push(setTimeout(() => {
+              recordingEnabled = false;
+              applyMove(inv);
+              if (index === movesToUndo.length - 1) {
+                moveHistory = [];
+                redoHistory = [];
+                recordingEnabled = true;
+                updateButtons();
+                wasUnsolvedByPlayer = false;
+              }
+            }, index * animationDelay));
+          });
+          const totalTime = movesToUndo.length * animationDelay;
+          solveTimers.push(setTimeout(() => {
+            isSolving = false;
+            solveTimers = [];
+            if (circleStatus.textContent === 'Solving…') circleStatus.textContent = '';
+            if (selectedDifficulty === 'hard') refreshNumberLabels();
+          }, totalTime + 50));
+        }
+
+        /**
+         * Format a time duration in milliseconds as HH:MM:SS.
+         * @param {number} ms
+         * @returns {string}
+         */
+        function formatTime(ms) {
+          const totalSeconds = Math.floor(ms / 1000);
+          const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, '0');
+          const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, '0');
+          const seconds = String(totalSeconds % 60).padStart(2, '0');
+          return `${hours}:${minutes}:${seconds}`;
+        }
+
+        function updateTimer() {
+          const now = Date.now();
+          elapsed = now - startTime;
+          timerSpan.textContent = formatTime(elapsed);
+        }
+
+        function startTimer() {
+          if (running) return;
+          running = true;
+          startTime = Date.now() - elapsed;
+          timerInterval = setInterval(updateTimer, 1000);
+          timerButton.textContent = 'Pause';
+        }
+
+        function pauseTimer() {
+          if (!running) return;
+          running = false;
+          clearInterval(timerInterval);
+          timerInterval = null;
+          timerButton.textContent = 'Start';
+        }
+
+        timerButton.addEventListener('click', function () {
+          if (running) {
+            pauseTimer();
+          } else {
+            startTimer();
+          }
+        });
+
+        function resetTimer() {
+          pauseTimer();
+          elapsed = 0;
+          timerSpan.textContent = '00:00:00';
+          timerButton.textContent = 'Start';
+        }
+
+        /**
+         * Remove any existing Rubik cube (and its circle drawing).
+         */
+        function clearCube() {
+          while (cubeContainer.firstChild) {
+            cubeContainer.removeChild(cubeContainer.firstChild);
+          }
+          while (cubeHelp.firstChild) {
+            cubeHelp.removeChild(cubeHelp.firstChild);
+          }
+          circleView.clear();
+        }
+
+        /**
+         * Instantiate a new Rubik cube of the given size without scrambling.
+         * @param {number} size
+         */
+        function initCube(size) {
+          Rubik.SIZE = size;
+          Rubik.SHUFFLE_ON_START = false;
+          rubikInstance = new Rubik();
+        }
+
+        /* Cube zoom (left half) */
+        function setCubeScale(scale) {
+          cubeContainer.style.setProperty('--scale', scale);
+          zoomSlider.value = Math.round(scale * 100);
+          zoomVal.textContent = Math.round(scale * 100) + '%';
+        }
+        // Default scale so the cube fills its half comfortably for any size
+        function defaultCubeScale(size) {
+          const w = cubePanel.clientWidth;
+          const h = cubePanel.clientHeight - 42;
+          const s = Math.min(w, h) * 0.34 / (size * Face.SIZE);
+          return Math.max(0.1, Math.min(3, Math.round(s * 100) / 100));
+        }
+        zoomSlider.addEventListener('input', function () {
+          setCubeScale(parseInt(zoomSlider.value, 10) / 100);
+        });
+
+        startBtn.addEventListener('click', function () {
+          const size = parseInt(sizeInput.value, 10);
+          if (!size || size < 2) {
+            alert('Please enter a cube size of at least 2.');
+            return;
+          }
+          // Persist user selections for difficulty and scramble visibility
+          selectedDifficulty = difficultyEasyRadio.checked ? 'easy' : 'hard';
+          hideScramble = hideScrambleCheckbox.checked;
+          // Body class forces all faces to remain white in hard mode
+          if (selectedDifficulty === 'hard') {
+            document.body.classList.add('hard-mode');
+          } else {
+            document.body.classList.remove('hard-mode');
+          }
+          // Remove any existing cube and reset the turn bookkeeping
+          clearCube();
+          activeTurns = 0;
+          pendingSolvedCheck = false;
+          turnQueue.length = 0;
+          isScrambling = false;
+          scrambleMovesRemaining = 0;
+          isSolving = false;
+          // Build a new solved cube
+          initCube(size);
+          // In hard mode overlay sequential numbers on all visible stickers.
+          if (selectedDifficulty === 'hard') {
+            applyNumberLabels(size);
+          }
+          // Reset timer and show the controls, hide size selector
+          resetTimer();
+          sizeContainer.style.display = 'none';
+          controlsBar.style.display = 'flex';
+          congratsOverlay.style.display = 'none';
+          gameInfo.textContent = `${size}×${size}×${size} · ${selectedDifficulty === 'hard' ? 'Hard (numbers)' : 'Easy (colours)'}`;
+          // Default zoom for the cube half
+          setCubeScale(defaultCubeScale(size));
+          // Draw the same cube as permutation circles in the right half
+          circleView.build(rubikInstance, size, selectedDifficulty === 'hard');
+          setPuzzleHidden(false);
+          // Reset histories and update buttons
+          moveHistory = [];
+          redoHistory = [];
+          wasUnsolvedByPlayer = false;
+          hasScrambled = false;
+          updateButtons();
+        });
+
+        scrambleBtn.addEventListener('click', function () {
+          if (rubikInstance) {
+            // randomize() performs 10 random rotations; recordMove() counts
+            // them down and clears isScrambling when they are done.
+            turnQueue.length = 0;
+            isScrambling = true;
+            scrambleMovesRemaining = 10;
+            hasScrambled = true;
+            // Hide the puzzle while scrambling if the user selected that option
+            if (hideScramble) {
+              setPuzzleHidden(true);
+            }
+            rubikInstance.randomize();
+            wasUnsolvedByPlayer = false;
+            updateButtons();
+          }
+        });
+
+        solveBtn.addEventListener('click', solveCube);
+        undoBtn.addEventListener('click', undoMove);
+        redoBtn.addEventListener('click', redoMove);
+
+        // Keyboard shortcuts for undo (Ctrl+Z) and redo (Ctrl+Y)
+        document.addEventListener('keydown', function (e) {
+          if (e.ctrlKey && (e.key === 'z' || e.key === 'Z')) {
+            e.preventDefault();
+            undoMove();
+          } else if (e.ctrlKey && (e.key === 'y' || e.key === 'Y')) {
+            e.preventDefault();
+            redoMove();
+          }
+        });
+
+        // Handy for poking around in the browser console
+        window.rubikGame = {
+          get cube() { return rubikInstance; },
+          circles: circleView,
+          isSolved: isCubeSolved
+        };
+      })();
+    </script>
+  </body>
+</html>
